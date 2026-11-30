@@ -41,6 +41,7 @@ async function parcelasDoCiclo(cicloId: number): Promise<ParcelaNegocioCrm[]> {
       mes: row.mesEntrega,
       quantidade: Number(row.quantidade || 0),
       preco: Number(row.preco || 0),
+      calculo: row.calculo || "",
     }));
   }
   const ciclo = await getCicloComercial(cicloId);
@@ -67,6 +68,7 @@ async function parcelasDoCiclo(cicloId: number): Promise<ParcelaNegocioCrm[]> {
         mes: mes.mes,
         quantidade,
         preco: Number(item.valorVendaSnapshot || 0),
+        calculo: item.crmCalculo || "",
       });
     });
   }

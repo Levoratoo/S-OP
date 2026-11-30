@@ -179,6 +179,7 @@ export function criarRepositorioPipedrive(): RepositorioPipedrive {
                 mesEntrega: Number(data[2]),
                 quantidade: String(parcela.quantidade),
                 preco: precoUnitario4(parcela.preco),
+                calculo: parcela.calculo || null,
               }];
             });
             for (let i = 0; i < linhas.length; i += 200) {

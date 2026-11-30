@@ -116,7 +116,7 @@ export function pacoteFicticio(): PacotePipedrive {
       expected_close_date: "2026-12-15",
       custom_fields: custom({
         marca: "Aurora ",
-        calculo: "61888\n61889\n63162",
+        calculo: "61888/1",
         entregas: "12",
         tipo: 941,
       }),

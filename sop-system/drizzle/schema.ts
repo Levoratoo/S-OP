@@ -878,6 +878,8 @@ export const cicloComercialItens = mysqlTable("ciclo_comercial_itens", {
   crmTipoNegocio: varchar("crmTipoNegocio", { length: 40 }),
   crmCliente: varchar("crmCliente", { length: 160 }),
   crmOrcamento: decimal("crmOrcamento", { precision: 15, scale: 2 }),
+  /** Cálculos xxxxx/x dos produtos que formaram a linha, na ordem do negócio. */
+  crmCalculo: varchar("crmCalculo", { length: 500 }),
   origem: mysqlEnum("origem", ["ESTATISTICA", "MANUAL", "CRM", "PV"]).default("ESTATISTICA").notNull(),
   createdAt: timestamp("createdAt").defaultNow().notNull(),
   updatedAt: timestamp("updatedAt").defaultNow().onUpdateNow().notNull(),
@@ -945,6 +947,8 @@ export const cicloCrmNegocio = mysqlTable("ciclo_crm_negocio", {
   mesEntrega: int("mesEntrega").notNull(),
   quantidade: decimal("quantidade", { precision: 18, scale: 4 }).notNull(),
   preco: decimal("preco", { precision: 15, scale: 4 }).notNull(),
+  /** Cálculo xxxxx/x deste produto no negócio. */
+  calculo: varchar("calculo", { length: 120 }),
 });
 
 export const compraPapelDecisao = mysqlTable("compra_papel_decisao", {

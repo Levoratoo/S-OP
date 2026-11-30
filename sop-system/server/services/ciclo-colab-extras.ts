@@ -480,6 +480,8 @@ export type CrmImportRow = {
   temperatura?: string;
   tipo?: string;
   orcamento?: number;
+  /** Token xxxxx/x do produto. A sync do Pipedrive preenche; o Excel pode omitir. */
+  calculo?: string;
   /** Layout TI: data de faturamento / competência da linha. */
   dataFaturamento?: string;
   /** Layout TI: quantidade do mês da linha. */
@@ -500,6 +502,14 @@ export type CrmImportRow = {
   m11?: number;
   m12?: number;
 };
+
+function juntarCalculos(atual: string, novo: string | undefined): string {
+  const texto = (novo || "").trim();
+  if (!texto) return atual;
+  const partes = atual ? atual.split(", ").filter(Boolean) : [];
+  if (!partes.includes(texto)) partes.push(texto);
+  return partes.join(", ").slice(0, 500);
+}
 
 function normalizeCrmTipo(raw: string): string {
   const t = raw
@@ -597,6 +607,7 @@ export async function importCrmParaCiclo(
     crmModalidade: string;
     crmTipoNegocio: string;
     orcamento: number;
+    calculo: string;
     valorVenda: number;
     meses: number[];
   };
@@ -645,12 +656,14 @@ export async function importCrmParaCiclo(
         crmModalidade: (row.modalidade || "").trim(),
         crmTipoNegocio: (row.tipoNegocio || "").trim(),
         orcamento: 0,
+        calculo: "",
         valorVenda: Number(precoChaveCrm(precoInformado)),
         meses: Array(12).fill(0),
       });
     }
     const agg = byKey.get(key)!;
     agg.orcamento += toNum(row.orcamento);
+    agg.calculo = juntarCalculos(agg.calculo, row.calculo);
     if (row.marca) agg.marca = row.marca;
     if (row.gestor) agg.gestor = row.gestor;
     if (row.descricao) agg.descricao = row.descricao;
@@ -768,6 +781,7 @@ export async function importCrmParaCiclo(
       crmTipoNegocio: agg.crmTipoNegocio || null,
       crmCliente: agg.cliente?.trim() || null,
       crmOrcamento: String(agg.orcamento),
+      crmCalculo: agg.calculo || null,
       origem: "CRM",
     });
   }

@@ -653,6 +653,7 @@ export default function Colaboracoes() {
                                 <TableHead>Tipo</TableHead>
                                 <TableHead>Classif.</TableHead>
                                 <TableHead>Tp</TableHead>
+                                <TableHead>Cálculo</TableHead>
                                 <TableHead className="text-right">R$ Venda</TableHead>
                                 {MES_KEYS.map((_, i) => (
                                   <TableHead key={i}>{cicloMesLabel(i)}</TableHead>
@@ -663,7 +664,7 @@ export default function Colaboracoes() {
                             <TableBody>
                               {filteredItens.length === 0 ? (
                                 <TableRow>
-                                  <TableCell colSpan={24} className="text-center text-muted-foreground">
+                                  <TableCell colSpan={25} className="text-center text-muted-foreground">
                                     Nenhum card CRM. Importe o Excel para preencher a grade.
                                   </TableCell>
                                 </TableRow>
@@ -698,6 +699,9 @@ export default function Colaboracoes() {
                                       <TableCell className="text-xs">{(item as { crmTipoNegocio?: string }).crmTipoNegocio || "—"}</TableCell>
                                       <TableCell className="text-xs">{item.crmTipo || "—"}</TableCell>
                                       <TableCell className="text-xs">{item.crmTemperatura || "—"}</TableCell>
+                                      <TableCell className="whitespace-nowrap text-xs" title={item.crmCalculo || ""}>
+                                        {item.crmCalculo || "—"}
+                                      </TableCell>
                                       <TableCell className="text-right tabular-nums text-xs">
                                         {Number(item.valorVendaSnapshot || 0) > 0
                                           ? formatPreco4(Number(item.valorVendaSnapshot))

@@ -43,6 +43,7 @@ export type ParcelaNegocioCrm = {
   mes: number;
   quantidade: number;
   preco: number;
+  calculo?: string;
 };
 
 export type LinhaCompraPapel = {
@@ -60,6 +61,7 @@ export type LinhaCompraPapel = {
   quantidade: number;
   preco: number;
   valor: number;
+  calculo: string;
 };
 
 const MESES = ["jan", "fev", "mar", "abr", "mai", "jun", "jul", "ago", "set", "out", "nov", "dez"];
@@ -91,7 +93,11 @@ export function montarLinhasCompraPapel(parcelas: ParcelaNegocioCrm[], janela: M
       quantidade: 0,
       preco,
       valor: 0,
+      calculo: "",
     };
+    if (parcela.calculo && !atual.calculo.split(", ").includes(parcela.calculo)) {
+      atual.calculo = atual.calculo ? `${atual.calculo}, ${parcela.calculo}` : parcela.calculo;
+    }
     const rotulo = rotuloMesCompra(parcela.ano, parcela.mes);
     if (!atual.meses.includes(rotulo)) atual.meses.push(rotulo);
     atual.quantidade += parcela.quantidade;

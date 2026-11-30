@@ -67,6 +67,7 @@ type Previa = {
     proprietarioEmail: string;
   }>;
   contagens: Record<TipoAlertaPipedrive, number>;
+  calculos: Array<{ dealId: number; sku: string; calculo: string }>;
 };
 
 function formatQtd(value: number) {
@@ -282,6 +283,33 @@ export function PipedriveCrmSync({
                 Antes e depois usam quantidade × preço de cada linha. No celular, role a tabela para ver
                 as colunas Depois; a primeira coluna permanece fixa.
               </p>
+              {previa.calculos.length ? (
+                <div className="max-h-48 max-w-full overflow-auto rounded-md border">
+                  <Table>
+                    <TableHeader>
+                      <TableRow>
+                        <TableHead>Negócio</TableHead>
+                        <TableHead>SKU</TableHead>
+                        <TableHead>Cálculo de orçamento</TableHead>
+                      </TableRow>
+                    </TableHeader>
+                    <TableBody>
+                      {previa.calculos.slice(0, 40).map(linha => (
+                        <TableRow key={`${linha.dealId}-${linha.sku}-${linha.calculo}`}>
+                          <TableCell>#{linha.dealId}</TableCell>
+                          <TableCell className="font-mono text-xs">{linha.sku}</TableCell>
+                          <TableCell>{linha.calculo || "—"}</TableCell>
+                        </TableRow>
+                      ))}
+                    </TableBody>
+                  </Table>
+                  {previa.calculos.length > 40 ? (
+                    <p className="px-3 py-2 text-xs text-muted-foreground">
+                      Mostrando 40 de {previa.calculos.length} linhas de produto.
+                    </p>
+                  ) : null}
+                </div>
+              ) : null}
               {previa.marcas.length ? (
                 <div className="max-h-48 max-w-full overflow-auto rounded-md border">
                   <Table>

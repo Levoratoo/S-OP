@@ -34,6 +34,7 @@ type Linha = {
   sku: string;
   descricao: string;
   tipo: string;
+  calculo: string;
   meses: string[];
   quantidade: number;
   preco: number;
@@ -87,6 +88,7 @@ const COLUNAS = [
   { key: "sku", title: "SKU" },
   { key: "descricao", title: "Descrição" },
   { key: "tipo", title: "Tipo" },
+  { key: "calculo", title: "Cálculo de orçamento" },
   { key: "meses", title: "Entrega" },
   { key: "quantidade", title: "Quantidade" },
   { key: "valor", title: "R$" },
@@ -286,6 +288,7 @@ export function CompraPapel({ cicloId, status }: { cicloId: number; status: stri
         sku: linha.sku,
         descricao: linha.descricao,
         tipo: linha.tipo,
+        calculo: linha.calculo,
         meses: linha.meses.join(", "),
         quantidade: linha.quantidade,
         valor: linha.valor,
@@ -496,6 +499,7 @@ export function CompraPapel({ cicloId, status }: { cicloId: number; status: stri
                 <TableHead>Quem / quando</TableHead>
                 <TableHead>Temperatura</TableHead>
                 <TableHead>Tipo</TableHead>
+                <TableHead>Cálculo de orçamento</TableHead>
                 <TableHead>Entrega</TableHead>
                 <TableHead className="text-right">Qtd</TableHead>
                 <TableHead className="text-right">R$</TableHead>
@@ -536,6 +540,7 @@ export function CompraPapel({ cicloId, status }: { cicloId: number; status: stri
                     </TableCell>
                     <TableCell>{linha.temperatura || "—"}</TableCell>
                     <TableCell>{linha.tipo}</TableCell>
+                    <TableCell className="whitespace-nowrap text-xs" title={linha.calculo || ""}>{linha.calculo || "—"}</TableCell>
                     <TableCell>{linha.meses.join(", ")}</TableCell>
                     <TableCell className="text-right tabular-nums">{linha.quantidade.toLocaleString("pt-BR")}</TableCell>
                     <TableCell className="text-right tabular-nums">{linha.valor.toLocaleString("pt-BR", { minimumFractionDigits: 2 })}</TableCell>

@@ -19,6 +19,7 @@ import { cicloHorizonCalendar, cicloHorizonIndexFromCalendar } from "@shared/cic
 import { isCicloSomenteLeitura } from "@shared/ciclo-status";
 import { precoUnitario4 } from "@shared/preco-unitario";
 import { orcamentoFromCalculoOr } from "@shared/crm-excel-parse";
+import { ordenarProdutosDoNegocio, parearCalculosProdutos } from "@shared/calculo-deal";
 import { isCrmSkuCodigoValido, textoPareceSkuGenerico } from "@shared/crm-import-helpers";
 import {
   type ConfigPipedrive,
@@ -47,6 +48,9 @@ export const PIPEDRIVE_EXPORT_HEADERS = [
 
 export type TipoAlertaPipedrive =
   | "generico_sem_calculo"
+  | "calculo_faltando"
+  | "calculo_excedente"
+  | "calculo_formato_invalido"
   | "entregas_assumidas"
   | "sem_codigo"
   | "preco_zero"
@@ -56,6 +60,9 @@ export type TipoAlertaPipedrive =
 
 export const ROTULOS_ALERTA: Record<TipoAlertaPipedrive, string> = {
   generico_sem_calculo: "Genérico sem cálculo",
+  calculo_faltando: "Cálculo faltando",
+  calculo_excedente: "Cálculo excedente",
+  calculo_formato_invalido: "Formato do cálculo inválido",
   entregas_assumidas: "Entregas assumidas = 1",
   sem_codigo: "Sem código",
   preco_zero: "Preço zero",
@@ -67,6 +74,9 @@ export const ROTULOS_ALERTA: Record<TipoAlertaPipedrive, string> = {
 export const ORDEM_ALERTAS: TipoAlertaPipedrive[] = [
   "sem_codigo",
   "generico_sem_calculo",
+  "calculo_faltando",
+  "calculo_excedente",
+  "calculo_formato_invalido",
   "entregas_assumidas",
   "preco_zero",
   "gestor_nao_encontrado",
@@ -80,6 +90,9 @@ export function gravidadeAlerta(tipo: TipoAlertaPipedrive): "amarelo" | "vermelh
     case "fora_horizonte":
       return "vermelho";
     case "generico_sem_calculo":
+    case "calculo_faltando":
+    case "calculo_excedente":
+    case "calculo_formato_invalido":
     case "entregas_assumidas":
     case "preco_zero":
     case "gestor_nao_encontrado":
@@ -135,6 +148,8 @@ export type LinhaCrmTratada = {
   temperatura: string;
   tipo: string;
   orcamento: number;
+  /** Token xxxxx/x deste produto. Vazio quando o negócio não trouxe cálculo para a posição. */
+  calculo?: string;
   dataFaturamento: string;
   qtdMes: number;
   valorVenda: number;
@@ -179,6 +194,9 @@ export type DealProdutoPipedrive = {
   name?: string | null;
   item_price?: number | string | null;
   quantity?: number | string | null;
+  /** Posição do produto no negócio. A API v1 chama `order_nr`; a v2 pode mandar `order`. */
+  order_nr?: number | null;
+  order?: number | null;
   sum?: number | string | null;
   comments?: string | null;
   is_enabled?: boolean | null;
@@ -266,6 +284,7 @@ export type ResultadoTratamento = {
     dataFaturamento: string;
     quantidade: number;
     preco: number;
+    calculo?: string;
   }>;
 };
 
@@ -317,6 +336,7 @@ export type PreviaCrm = {
   marcas: MarcaPreviaCrm[];
   alertas: AlertaPipedrive[];
   contagens: Record<TipoAlertaPipedrive, number>;
+  calculos: Array<{ dealId: number; sku: string; calculo: string }>;
 };
 
 const NOMES_ETIQUETA_PADRAO: Record<number, string> = {
@@ -658,12 +678,9 @@ export function resolverCamposPipedrive(
   };
 }
 
-function escolherCalculo(comments: unknown, calculoDeal: unknown, calculoProduto: unknown): string {
-  const doItem = customComoTexto(comments).replace(/\r/g, "").trim();
-  if (doItem && orcamentoFromCalculoOr(doItem) > 0) return doItem;
-  const doDeal = customComoTexto(calculoDeal).replace(/\r/g, "").trim();
-  if (doDeal) return doDeal;
-  return customComoTexto(calculoProduto).replace(/\r/g, "").trim();
+function calculoSeNumerico(raw: unknown): string {
+  const texto = customComoTexto(raw).replace(/\r/g, "").trim();
+  return texto && orcamentoFromCalculoOr(texto) > 0 ? texto : "";
 }
 
 function nomeRelacionado(
@@ -718,6 +735,7 @@ export type ExtracaoExportacao = {
   linhasProduto: number;
   produtosDesabilitados: number;
   config: ConfigPipedrive;
+  alertasCalculo: AlertaPipedrive[];
 };
 
 export function extrairLinhasExportacao(pacote: PacotePipedrive, configEntrada: ConfigPipedrive): ExtracaoExportacao {
@@ -745,6 +763,7 @@ export function extrairLinhasExportacao(pacote: PacotePipedrive, configEntrada: 
   }
 
   const linhas: LinhaExportacaoPipedrive[] = [];
+  const alertasCalculo: AlertaPipedrive[] = [];
   let negocios = 0;
   let negociosSemProduto = 0;
   let linhasProduto = 0;
@@ -752,7 +771,13 @@ export function extrairLinhasExportacao(pacote: PacotePipedrive, configEntrada: 
 
   for (const deal of pacote.deals) {
     if (!dealNoRecorte(deal, config)) continue;
-    const itens = (produtosPorDeal.get(Number(deal.id)) ?? []).slice().sort((a, b) => Number(a.id) - Number(b.id));
+    const itens = ordenarProdutosDoNegocio(
+      (produtosPorDeal.get(Number(deal.id)) ?? []).map(item => ({
+        ...item,
+        orderNr: item.order_nr ?? item.order ?? null,
+        vinculoId: Number(item.id),
+      }))
+    );
     const habilitados = itens.filter(item => item.is_enabled !== false);
     produtosDesabilitados += itens.length - habilitados.length;
     if (!habilitados.length) {
@@ -762,12 +787,33 @@ export function extrairLinhasExportacao(pacote: PacotePipedrive, configEntrada: 
     negocios += 1;
     linhasProduto += habilitados.length;
     const custom = deal.custom_fields ?? {};
+    const pareamento = parearCalculosProdutos(custom[config.campos.calculo], habilitados.length);
+    const tituloDeal = colapsarEspacos(String(deal.title ?? "")) || `Negócio ${deal.id}`;
+    const dono = resolverProprietario(deal, usuarios);
+    const alertaDesteDeal = (tipo: TipoAlertaPipedrive, sku: string, detalhe: string) => {
+      alertasCalculo.push({
+        tipo,
+        dealId: Number(deal.id),
+        titulo: tituloDeal,
+        sku,
+        detalhe,
+        proprietario: dono.nome,
+        proprietarioEmail: dono.email,
+      });
+    };
+    for (const aviso of pareamento.alertas) {
+      if (aviso.tipo === "faltando") continue;
+      alertaDesteDeal(
+        aviso.tipo === "excedente" ? "calculo_excedente" : "calculo_formato_invalido",
+        "",
+        aviso.detalhe
+      );
+    }
     const etiquetas = idsNumericos(deal.label_ids)
       .map(id => dicionario.nomesEtiqueta.get(id) ?? "")
       .filter(Boolean);
     const data = String(deal.expected_close_date ?? "").trim().slice(0, 10);
-    const dono = resolverProprietario(deal, usuarios);
-    for (const item of habilitados) {
+    habilitados.forEach((item, indice) => {
       const produto = item.product_id != null ? produtos.get(Number(item.product_id)) : undefined;
       const nome = colapsarEspacos(String(item.name ?? "").trim() || String(produto?.name ?? ""));
       const codigo = String(produto?.code ?? "").trim();
@@ -775,9 +821,17 @@ export function extrairLinhasExportacao(pacote: PacotePipedrive, configEntrada: 
       const quantidade = numeroFlex(item.quantity);
       const somaInformada = item.sum == null || item.sum === "" ? null : numeroFlex(item.sum);
       const valor = somaInformada == null ? Math.round(preco * quantidade * 100) / 100 : somaInformada;
+      const calculo =
+        calculoSeNumerico(item.comments) ||
+        pareamento.calculos[indice] ||
+        calculoSeNumerico(produto?.custom_fields?.[config.campos.produtoCalculo]) ||
+        "";
+      if (!calculo && pareamento.calculos[indice] == null && pareamento.calculos.some(Boolean)) {
+        alertaDesteDeal("calculo_faltando", codigo, `Cálculo faltando para o produto ${indice + 1}`);
+      }
       linhas.push({
         dealId: Number(deal.id),
-        titulo: colapsarEspacos(String(deal.title ?? "")) || `Negócio ${deal.id}`,
+        titulo: tituloDeal,
         organizacao: nomeRelacionado(deal.org_id, orgs),
         marca: customComoTexto(custom[config.campos.marca]).trim(),
         proprietario: dono.nome,
@@ -789,11 +843,7 @@ export function extrairLinhasExportacao(pacote: PacotePipedrive, configEntrada: 
         quantidade,
         valor,
         etiquetas,
-        calculo: escolherCalculo(
-          item.comments,
-          custom[config.campos.calculo],
-          produto?.custom_fields?.[config.campos.produtoCalculo]
-        ),
+        calculo,
         entregasTexto: customComoTexto(custom[config.campos.entregasTexto]),
         entregasNumeroLegado: numeroOuNulo(custom[config.campos.entregasNumero]),
         tipo: lerEnum(custom[config.campos.tipo], dicionario.tiposPorId),
@@ -802,11 +852,11 @@ export function extrairLinhasExportacao(pacote: PacotePipedrive, configEntrada: 
         marcaOrganizacao: "",
         probabilidade: numeroOuNulo(deal.probability),
       });
-    }
+    });
   }
 
   linhas.sort((a, b) => a.dealId - b.dealId || a.nomeProduto.localeCompare(b.nomeProduto));
-  return { linhas, negocios, negociosSemProduto, linhasProduto, produtosDesabilitados, config };
+  return { linhas, negocios, negociosSemProduto, linhasProduto, produtosDesabilitados, config, alertasCalculo };
 }
 
 const HEADER_EXPORTACAO: Record<string, string> = {
@@ -961,13 +1011,15 @@ function alerta(
 export function tratarLinhasExportacao(
   linhas: LinhaExportacaoPipedrive[],
   ctx: ContextoTratamentoCrm,
-  meta?: Pick<ResultadoTratamento, "negocios" | "negociosSemProduto" | "linhasProduto" | "produtosDesabilitados">
+  meta?: Pick<ResultadoTratamento, "negocios" | "negociosSemProduto" | "linhasProduto" | "produtosDesabilitados"> & {
+    alertasCalculo?: AlertaPipedrive[];
+  }
 ): ResultadoTratamento {
   const dePara = mapaDePara(ctx.dePara);
   const catalogo = indiceCatalogo(ctx.produtos);
   const saida: LinhaCrmTratada[] = [];
   const parcelasNegocio: NonNullable<ResultadoTratamento["parcelasNegocio"]> = [];
-  const alertas: AlertaPipedrive[] = [];
+  const alertas: AlertaPipedrive[] = [...(meta?.alertasCalculo ?? [])];
   let parcelasFora = 0;
 
   for (const linha of linhas) {
@@ -1086,6 +1138,7 @@ export function tratarLinhasExportacao(
         modalidade: classes.modalidadeRotulo,
         tipoNegocio: linha.tipo.trim(),
         dealId: linha.dealId,
+        calculo: linha.calculo,
       });
       const competencia = /^(\d{4})-(\d{2})/.exec(parcela.iso);
       if (competencia && codigo.sku) {
@@ -1104,6 +1157,7 @@ export function tratarLinhasExportacao(
           dataFaturamento: parcela.iso,
           quantidade: parcela.qtd,
           preco: Number(precoUnitario4(linha.preco)),
+          calculo: linha.calculo,
         });
       }
     });
@@ -1307,7 +1361,20 @@ export function montarPreviaCrm(input: {
     marcas,
     alertas: input.tratamento.alertas,
     contagens,
+    calculos: calculosPorProduto(input.tratamento.linhas),
   };
+}
+
+function calculosPorProduto(linhas: LinhaCrmTratada[]): Array<{ dealId: number; sku: string; calculo: string }> {
+  const vistos = new Set<string>();
+  const saida: Array<{ dealId: number; sku: string; calculo: string }> = [];
+  for (const linha of linhas) {
+    const chave = `${linha.dealId}|${linha.sku}|${linha.calculo ?? ""}`;
+    if (vistos.has(chave)) continue;
+    vistos.add(chave);
+    saida.push({ dealId: linha.dealId, sku: linha.sku, calculo: linha.calculo ?? "" });
+  }
+  return saida;
 }
 
 export function canonicoPreviaPipedrive(input: {
@@ -1335,6 +1402,7 @@ export function canonicoPreviaPipedrive(input: {
       modalidade: linha.modalidade,
       tipoNegocio: linha.tipoNegocio,
       dealId: linha.dealId,
+      calculo: linha.calculo ?? "",
     }))
     .sort((a, b) => JSON.stringify(a).localeCompare(JSON.stringify(b)));
   const dePara = input.dePara
@@ -1363,6 +1431,7 @@ export function paraLinhaImportCrm(linha: LinhaCrmTratada) {
     temperatura: linha.temperatura,
     tipo: linha.tipo,
     orcamento: linha.orcamento,
+    calculo: linha.calculo ?? "",
     dataFaturamento: linha.dataFaturamento,
     qtdMes: linha.qtdMes,
     valorVenda: linha.valorVenda,
@@ -1420,6 +1489,7 @@ const CAMPOS_ITEM_CRM = [
   "crmTipoNegocio",
   "crmCliente",
   "crmOrcamento",
+  "crmCalculo",
   "origem",
 ] as const;
 
