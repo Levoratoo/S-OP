@@ -4,6 +4,7 @@ import {
   escolherCicloRecenteDoMes,
   colunasGradeMts,
   faixaPvVsRe,
+  filtrarGradeExcecoes,
   interpretarColunaProjecao,
   mesEhExcecao,
   mesesFuturosGrade,
@@ -16,6 +17,7 @@ import {
   skuDaPrevisaoJob,
   somaPeriodo,
   variacaoAno,
+  type MesExcecao,
 } from "@shared/grade-colab";
 
 describe("grade MTS", () => {
@@ -172,3 +174,70 @@ describe("grade MTS", () => {
     expect(serie["MTS-ADIDAS-AUTOMATICA"]).toBeUndefined();
   });
 });
+
+describe("filtro de exceções da grade", () => {
+  const linhas = [
+    linha("80.01.000372", "Envelope 2017", [{ realizado: 125, base: 100 }]),
+    linha("80.01.000809", "Envelope Pijama", [{ realizado: 100, base: 100 }]),
+    linha("80.01.000846", "Sacola PP", [{ realizado: 10, base: null }]),
+    linha("80.01.000847", "Envelope PP", [{ realizado: 5, base: 0 }]),
+  ];
+
+  it("com o filtro ligado, o N é o número de linhas exibidas", () => {
+    const em30 = filtrarGradeExcecoes({
+      itens: linhas,
+      busca: "",
+      texto: texto,
+      meses: item => item.meses,
+      faixaPct: 30,
+      soExcecoes: true,
+    });
+    expect(em30.excecoes.map(item => item.sku)).toEqual(["80.01.000847"]);
+    expect(em30.visiveis).toHaveLength(em30.excecoes.length);
+    expect(em30.visiveis).toEqual(em30.excecoes);
+
+    const em20 = filtrarGradeExcecoes({
+      itens: linhas,
+      busca: "",
+      texto: texto,
+      meses: item => item.meses,
+      faixaPct: 20,
+      soExcecoes: true,
+    });
+    expect(em20.visiveis.map(item => item.sku)).toEqual(["80.01.000372", "80.01.000847"]);
+    expect(em20.visiveis).toHaveLength(em20.excecoes.length);
+  });
+
+  it("a busca restringe antes da exceção e o N acompanha", () => {
+    const aberto = filtrarGradeExcecoes({
+      itens: linhas,
+      busca: "envelope",
+      texto: texto,
+      meses: item => item.meses,
+      faixaPct: 20,
+      soExcecoes: false,
+    });
+    expect(aberto.buscados.map(item => item.sku)).toEqual(["80.01.000372", "80.01.000809", "80.01.000847"]);
+    expect(aberto.visiveis).toHaveLength(3);
+
+    const fechado = filtrarGradeExcecoes({
+      itens: linhas,
+      busca: "envelope",
+      texto: texto,
+      meses: item => item.meses,
+      faixaPct: 20,
+      soExcecoes: true,
+    });
+    expect(fechado.visiveis.map(item => item.sku)).toEqual(["80.01.000372", "80.01.000847"]);
+    expect(fechado.visiveis).toHaveLength(fechado.excecoes.length);
+    expect(fechado.excecoes.every(item => item.texto.toLowerCase().includes("envelope"))).toBe(true);
+  });
+});
+
+function texto(item: { sku: string; texto: string }) {
+  return `${item.sku} ${item.texto}`;
+}
+
+function linha(sku: string, nome: string, meses: MesExcecao[]) {
+  return { id: sku, sku, texto: nome, meses };
+}

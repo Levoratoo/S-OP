@@ -13,7 +13,7 @@ import {
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
-import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import { TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { normalizeMarcaNome, useAccessControl } from "@/hooks/useAccessControl";
 import { trpc } from "@/lib/trpc";
@@ -29,6 +29,7 @@ import { CicloLifecycleBar } from "@/components/ciclo/CicloLifecycleBar";
 import { CrmExcelLayoutError, parseCrmExcel } from "./parse-crm-excel";
 import { PipedriveCrmSync } from "./PipedriveCrmSync";
 import { GradeMts } from "./GradeMts";
+import { GradeScroll } from "@/components/grade/GradeScroll";
 import { CompraPapel } from "./CompraPapel";
 
 type PlanoColab = "MTS" | "PV_MTO" | "CRM";
@@ -239,16 +240,16 @@ export default function Colaboracoes() {
     [jobs]
   );
 
+  const itensDaMarca = useMemo(() => {
+    const list = itens ?? [];
+    if (podeVerTodasMarcas) return list;
+    return list.filter(item => marcasPermitidasNomes.includes(normalizeMarcaNome(item.marca)));
+  }, [itens, podeVerTodasMarcas, marcasPermitidasNomes]);
+
   const filteredItens = useMemo(() => {
-    let list = itens ?? [];
-    if (!podeVerTodasMarcas) {
-      list = list.filter(item =>
-        marcasPermitidasNomes.includes(normalizeMarcaNome(item.marca))
-      );
-    }
     const term = search.trim().toLowerCase();
-    if (!term) return list;
-    return list.filter(item =>
+    if (!term) return itensDaMarca;
+    return itensDaMarca.filter(item =>
       [
         item.sku,
         item.descricao,
@@ -260,7 +261,7 @@ export default function Colaboracoes() {
         .filter(Boolean)
         .some(v => String(v).toLowerCase().includes(term))
     );
-  }, [itens, search, podeVerTodasMarcas, marcasPermitidasNomes, descricaoPorSku]);
+  }, [itensDaMarca, search, descricaoPorSku]);
 
   const marcasConsolidado = useMemo(() => {
     const entries = Object.entries(consolidado?.byMarca ?? {});
@@ -607,15 +608,14 @@ export default function Colaboracoes() {
                   </div>
                   {PLANOS.map(p => (
                     <TabsContent key={p} value={p} className="mt-4">
-                      {(
-                        p === "PV_MTO" ? false : loadingItens
-                      ) ? (
+                      {(p === "PV_MTO" ? false : loadingItens && !itens) ? (
                         <div className="flex justify-center py-8">
                           <Loader2 className="h-5 w-5 animate-spin" />
                         </div>
                       ) : p === "MTS" && ciclo ? (
                         <GradeMts
-                          itens={filteredItens}
+                          itens={itensDaMarca}
+                          busca={search}
                           anoInicio={ciclo.anoInicio}
                           mesInicio={ciclo.mesInicio}
                           realizado={gradeMts?.realizado}
@@ -637,9 +637,9 @@ export default function Colaboracoes() {
                           />
                         ) : null
                       ) : (
-                        <div className="overflow-auto rounded-md border">
-                          <Table>
-                            <TableHeader>
+                        <GradeScroll>
+                          <table className="w-max min-w-full border-collapse text-sm">
+                            <TableHeader className="sticky top-0 z-30 bg-background [&_th]:bg-background">
                               <TableRow>
                                 <TableHead className="sticky left-0 z-20 w-[7.5rem] min-w-[7.5rem] bg-background">SKU</TableHead>
                                 <TableHead className="sticky left-[7.5rem] z-20 w-[10rem] min-w-[10rem] bg-background sm:w-[20rem] sm:min-w-[20rem]">Descrição</TableHead>
@@ -716,8 +716,8 @@ export default function Colaboracoes() {
                                 })
                               )}
                             </TableBody>
-                          </Table>
-                        </div>
+                          </table>
+                        </GradeScroll>
                       )}
                     </TabsContent>
                   ))}

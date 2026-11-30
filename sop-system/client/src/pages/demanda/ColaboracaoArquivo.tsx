@@ -9,7 +9,8 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import { TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import { GradeScroll } from "@/components/grade/GradeScroll";
 import { CONSOLIDADO_EXCEL_HEADERS } from "@shared/consolidado-arquivo";
 import { textMatchesSearch } from "@shared/text-search";
 import { formatPreco4 } from "@shared/pv-preco-round";
@@ -249,7 +250,7 @@ export function ColaboracaoArquivo({
           <strong>{filtered.length.toLocaleString("pt-BR")}</strong> de {rows.length.toLocaleString("pt-BR")}
         </span>
         <span>
-          <span className="text-muted-foreground">Qtd total:</span>{" "}
+          <span className="text-muted-foreground">Qtd das linhas filtradas:</span>{" "}
           <strong>{formatQty(totais.qtd)}</strong>
         </span>
         <span>
@@ -258,8 +259,8 @@ export function ColaboracaoArquivo({
         </span>
       </div>
 
-      <div className="max-h-[70vh] overflow-auto rounded-md border">
-        <Table>
+      <GradeScroll>
+        <table className="w-max min-w-full border-collapse text-sm">
           <TableHeader className="sticky top-0 z-10 bg-background">
             <TableRow>
               {CONSOLIDADO_EXCEL_HEADERS.map(header => (
@@ -311,8 +312,8 @@ export function ColaboracaoArquivo({
               ))
             )}
           </TableBody>
-        </Table>
-      </div>
+        </table>
+      </GradeScroll>
       {filtered.length > preview.length && (
         <p className="text-xs text-muted-foreground">
           Exibindo {preview.length} de {filtered.length.toLocaleString("pt-BR")} linhas filtradas. O Excel

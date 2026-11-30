@@ -2,7 +2,8 @@ import { Fragment, useMemo, useState } from "react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import { TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import { GradeScroll } from "@/components/grade/GradeScroll";
 import { Info } from "lucide-react";
 import { cn } from "@/lib/utils";
 import {
@@ -14,7 +15,7 @@ import {
   periodoAnoContraAno,
   pvVsRe,
   rotuloMesCurto,
-  skuEhExcecao,
+  filtrarGradeExcecoes,
   type MesExcecao,
   somaPeriodo,
   variacaoAno,
@@ -79,6 +80,7 @@ function CelulaYoy({
 
 export function GradeMts({
   itens,
+  busca = "",
   anoInicio,
   mesInicio,
   realizado,
@@ -90,6 +92,7 @@ export function GradeMts({
   onEdit,
 }: {
   itens: Item[];
+  busca?: string;
   anoInicio: number;
   mesInicio: number;
   realizado?: Realizado;
@@ -125,16 +128,35 @@ export function GradeMts({
       };
     });
 
-  const excecoes = useMemo(() => {
-    const ids = new Set<number>();
-    for (const item of itens) {
-      const sku = String(item.sku || "").trim().toUpperCase();
-      if (skuEhExcecao(mesesDoItem(sku), faixaAplicada)) ids.add(item.id);
-    }
-    return ids;
-  }, [itens, faixaAplicada, passados, realizado, previsto, fotos]);
-
-  const visiveis = soExcecoes ? itens.filter(item => excecoes.has(item.id)) : itens;
+  const resultado = useMemo(
+    () =>
+      filtrarGradeExcecoes({
+        itens,
+        busca,
+        texto: item =>
+          [item.sku, item.descricao, descricaoDe(item), item.marca, item.linha, item.tipoMarcaLinha]
+            .filter(Boolean)
+            .join(" "),
+        meses: item => mesesDoItem(String(item.sku || "").trim().toUpperCase()),
+        faixaPct: faixaAplicada,
+        soExcecoes,
+      }),
+    [itens, busca, faixaAplicada, soExcecoes, passados, realizado, previsto, fotos, descricaoDe]
+  );
+  const visiveis = resultado.visiveis;
+  const excecoes = resultado.excecoes;
+  const idsExcecao = useMemo(() => new Set(excecoes.map(item => item.id)), [excecoes]);
+  const totalVisivel = useMemo(() => {
+    return visiveis.reduce((soma, item) => {
+      let total = 0;
+      for (let index = 0; index < futuros.length; index++) {
+        const raw = item[MES_KEYS[index]!];
+        const vazio = raw === null || raw === undefined || String(raw).trim() === "";
+        total += vazio ? Number(item[EST_KEYS[index]!] || 0) : Number(raw || 0);
+      }
+      return soma + total;
+    }, 0);
+  }, [visiveis, futuros]);
 
   return (
     <div className="space-y-3">
@@ -143,11 +165,20 @@ export function GradeMts({
           <Button
             type="button"
             variant={soExcecoes ? "default" : "outline"}
-            className="h-auto whitespace-normal"
+            aria-pressed={soExcecoes}
+            className={cn(
+              "h-auto whitespace-normal text-left",
+              soExcecoes && "bg-orange-600 text-white hover:bg-orange-700"
+            )}
             onClick={() => setSoExcecoes(atual => !atual)}
           >
-            Revisar só exceções ({excecoes.size})
+            {soExcecoes
+              ? `Mostrando só exceções (${excecoes.length}) · limpar`
+              : `Revisar só exceções (${excecoes.length})`}
           </Button>
+          <span className="text-sm text-muted-foreground">
+            Exibindo {visiveis.length.toLocaleString("pt-BR")} de {resultado.buscados.length.toLocaleString("pt-BR")}
+          </span>
           <label className="flex items-center gap-2 text-sm">
             Faixa
             <Input
@@ -172,8 +203,8 @@ export function GradeMts({
           </span>
         </div>
       ) : null}
-    <div className="max-h-[70vh] max-w-full overflow-auto rounded-md border">
-      <Table>
+    <GradeScroll>
+      <table className="w-max min-w-full border-collapse text-sm">
         <TableHeader className="sticky top-0 z-40 bg-background shadow-sm">
           <TableRow>
             <TableHead rowSpan={2} className={cn(SKU, "bg-background")}>SKU</TableHead>
@@ -219,22 +250,22 @@ export function GradeMts({
           </TableRow>
         </TableHeader>
         <TableBody>
-          {itens.length === 0 ? (
+          {visiveis.length === 0 ? (
             <TableRow>
               <TableCell colSpan={colSpan} className="text-center text-muted-foreground">
-                Sem itens neste plano.
+                {soExcecoes ? "Nenhuma exceção nesta faixa." : "Sem itens neste plano."}
               </TableCell>
             </TableRow>
           ) : (
-            visiveis.map(item => {
+            visiveis.map((item, indice) => {
               const sku = String(item.sku || "").trim().toUpperCase();
-              const destaque = excecoes.has(item.id);
+              const destaque = idsExcecao.has(item.id);
               const fundo = destaque ? "bg-amber-50" : "bg-background";
               const atual = somaPeriodo(realizado?.[sku]?.[periodo.anoAtual], periodo.mesFim);
               const anterior = somaPeriodo(realizado?.[sku]?.[periodo.anoAnterior], periodo.mesFim);
               let total = 0;
               return (
-                <TableRow key={item.id} className="text-sm">
+                <TableRow key={`${item.id}-${sku}-${indice}`} className="text-sm">
                   <TableCell className={cn(SKU, fundo, "font-medium")}>
                     <span className="inline-flex flex-wrap items-center gap-1">
                       {item.sku}
@@ -316,8 +347,21 @@ export function GradeMts({
             })
           )}
         </TableBody>
-      </Table>
-    </div>
+        {visiveis.length > 0 ? (
+          <tfoot>
+            <TableRow className="bg-muted font-medium">
+              <TableCell className={cn(SKU, "bg-muted")} />
+              <TableCell className={cn(DESC, "bg-muted text-xs")}>
+                {soExcecoes ? `Total das ${visiveis.length} exceções` : `Total das ${visiveis.length} linhas`}
+              </TableCell>
+              <TableCell className={cn(YOY, "bg-muted")} />
+              <TableCell colSpan={colSpan - 4} />
+              <TableCell className="text-right tabular-nums">{formatNum(totalVisivel)}</TableCell>
+            </TableRow>
+          </tfoot>
+        ) : null}
+      </table>
+    </GradeScroll>
     </div>
   );
 }

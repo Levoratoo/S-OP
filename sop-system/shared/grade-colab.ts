@@ -217,6 +217,26 @@ export function skuEhExcecao(meses: MesExcecao[], faixaPct: number): boolean {
   return meses.some(mes => mesEhExcecao(mes, faixaPct));
 }
 
+/**
+ * A busca restringe a lista e, com o filtro ligado, as linhas visíveis são
+ * exatamente as exceções dessa lista. O N do botão é excecoes.length.
+ */
+export function filtrarGradeExcecoes<T>(input: {
+  itens: T[];
+  busca: string;
+  texto: (item: T) => string;
+  meses: (item: T) => MesExcecao[];
+  faixaPct: number;
+  soExcecoes: boolean;
+}): { visiveis: T[]; excecoes: T[]; buscados: T[] } {
+  const termo = input.busca.trim().toLowerCase();
+  const buscados = termo
+    ? input.itens.filter(item => input.texto(item).toLowerCase().includes(termo))
+    : input.itens;
+  const excecoes = buscados.filter(item => skuEhExcecao(input.meses(item), input.faixaPct));
+  return { visiveis: input.soExcecoes ? excecoes : buscados, excecoes, buscados };
+}
+
 export function faixaPvVsRe(pct: number | null): "neutro" | "verde" | "amarelo" | "vermelho" {
   if (pct == null || !Number.isFinite(pct)) return "neutro";
   const distancia = Math.abs(pct - 100);

@@ -2,6 +2,7 @@ import { useMemo, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import { GradeScroll } from "@/components/grade/GradeScroll";
 import { exportToCsv } from "@/lib/exportCsv";
 import { Badge } from "@/components/ui/badge";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
@@ -153,8 +154,8 @@ export function PvMtoPivotTable({
           Exportar
         </Button>
       </div>
-      <div className="w-full min-w-0 max-w-full max-h-[70vh] overflow-x-auto overflow-y-auto rounded-md border">
-        <table className="min-w-[1100px] w-full caption-bottom border-separate border-spacing-0 text-sm">
+      <GradeScroll>
+        <table className="w-max min-w-full caption-bottom border-separate border-spacing-0 text-sm">
           <TableHeader>
             <TableRow className="bg-sky-800 hover:bg-sky-800">
               <TableHead colSpan={fixedCols} className="sticky left-0 z-20 bg-sky-800 text-white font-semibold" />
@@ -298,7 +299,7 @@ export function PvMtoPivotTable({
             {rows.length > 0 && (
               <TableRow className="sticky bottom-0 z-20 bg-muted font-semibold shadow-[0_-1px_0_0_hsl(var(--border))]">
                 <TableCell colSpan={fixedCols} className="sticky bottom-0 left-0 z-30 border-r bg-muted">
-                  Total geral
+                  {rows.length === allRows.length ? "Total geral" : `Total das ${rows.length} linhas exibidas`}
                 </TableCell>
                 {filteredTotals.monthTotals.map((v, i) => (
                   <TableCell key={i} className="sticky bottom-0 z-20 bg-muted text-right tabular-nums">
@@ -311,7 +312,7 @@ export function PvMtoPivotTable({
             )}
           </TableBody>
         </table>
-      </div>
+      </GradeScroll>
     </div>
   );
 }
