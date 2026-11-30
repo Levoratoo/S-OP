@@ -10,7 +10,11 @@
  * Produto desabilitado não entra na fila.
  */
 
-const TOKEN_CALCULO = /\d{3,}\s*\/\s*\d+/g;
+/**
+ * Número de 3+ dígitos, com opção `/x` opcional.
+ * `52883` fica `52883`. `52883 / 2` vira `52883/2`. O hífen não entra no token: é separador.
+ */
+const TOKEN_CALCULO = /\d{3,}(?:\s*\/\s*\d+)?/g;
 
 export type ParseCalculosDeal = {
   tokens: string[];
@@ -25,7 +29,7 @@ function textoCampo(raw: unknown): string {
   return "";
 }
 
-/** Tira os tokens xxxxx/x e o que sobrar de separador. O resto é formato inválido. */
+/** Tira os tokens na ordem. Formato inválido só quando sobra texto que não é número. */
 export function parseCalculosDeal(raw: unknown): ParseCalculosDeal {
   const original = textoCampo(raw).replace(/\r/g, "").trim();
   if (!original) return { tokens: [], invalido: false, original: "" };
@@ -34,6 +38,7 @@ export function parseCalculosDeal(raw: unknown): ParseCalculosDeal {
     .replace(TOKEN_CALCULO, " ")
     .replace(/\s+e\s+/gi, " ")
     .replace(/[,;\n\t\-–—]+/g, " ")
+    .replace(/\b\d{1,2}\b/g, " ")
     .replace(/\s+/g, " ")
     .trim();
   return { tokens, invalido: resto.length > 0, original };
@@ -72,8 +77,8 @@ export type AlertaPareamento =
   | { tipo: "invalido"; detalhe: string };
 
 /**
- * cálculo[i] vai para o produto[i]. Campo vazio não gera alerta.
- * Texto que não é xxxxx/x gera alerta e, se houver tokens válidos, eles ainda são usados.
+ * cálculo[i] vai para o produto[i], sem deslocar. Campo vazio não gera alerta.
+ * Texto que não é número gera alerta e, se houver tokens válidos, eles ainda são usados.
  */
 export function parearCalculosProdutos(campo: unknown, quantidadeProdutos: number): {
   calculos: Array<string | null>;

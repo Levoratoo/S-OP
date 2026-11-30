@@ -148,7 +148,7 @@ export type LinhaCrmTratada = {
   temperatura: string;
   tipo: string;
   orcamento: number;
-  /** Token xxxxx/x deste produto. Vazio quando o negócio não trouxe cálculo para a posição. */
+  /** Número do cálculo deste produto, como veio (`52883` ou `52883/2`). Vazio quando a posição não tem par. */
   calculo?: string;
   dataFaturamento: string;
   qtdMes: number;

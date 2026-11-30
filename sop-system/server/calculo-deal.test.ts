@@ -12,13 +12,27 @@ describe("parser do Número do Cálculo", () => {
     expect(parseCalculosDeal("57929/1, 57931/1").invalido).toBe(false);
   });
 
-  it("campo vazio não é inválido e texto sem xxxxx/x é", () => {
+  it("aceita orçamento sem /x e não acrescenta /1", () => {
+    expect(parseCalculosDeal("52883").tokens).toEqual(["52883"]);
+    expect(parseCalculosDeal("52883\n52877").tokens).toEqual(["52883", "52877"]);
+    expect(parseCalculosDeal("54456, 54457").tokens).toEqual(["54456", "54457"]);
+    expect(parseCalculosDeal("52883/1 52877").tokens).toEqual(["52883/1", "52877"]);
+    expect(parseCalculosDeal("52883 / 2").tokens).toEqual(["52883/2"]);
+    expect(parseCalculosDeal("52883-54456").tokens).toEqual(["52883", "54456"]);
+    expect(parseCalculosDeal("52883, 12, 54456").tokens).toEqual(["52883", "54456"]);
+    expect(parseCalculosDeal("52883, 12, 54456").invalido).toBe(false);
+  });
+
+  it("campo vazio não é inválido; texto sem número válido é", () => {
     expect(parseCalculosDeal("")).toEqual({ tokens: [], invalido: false, original: "" });
     expect(parseCalculosDeal("   ").invalido).toBe(false);
     expect(parseCalculosDeal("abc")).toMatchObject({ tokens: [], invalido: true, original: "abc" });
-    expect(parseCalculosDeal("61888\n61889").invalido).toBe(true);
+    expect(parseCalculosDeal("12")).toMatchObject({ tokens: [], invalido: false });
     expect(parseCalculosDeal("57929/1 abc").tokens).toEqual(["57929/1"]);
     expect(parseCalculosDeal("57929/1 abc").invalido).toBe(true);
+    const misto = parseCalculosDeal("52883\n54054/1, 54456");
+    expect(misto.tokens).toEqual(["52883", "54054/1", "54456"]);
+    expect(misto.invalido).toBe(false);
   });
 });
 
@@ -27,6 +41,14 @@ describe("pareamento produto a produto", () => {
     const pareado = parearCalculosProdutos("57929/1, 57931/1", 2);
     expect(pareado.calculos).toEqual(["57929/1", "57931/1"]);
     expect(pareado.alertas).toEqual([]);
+  });
+
+  it("no deal 168257 o 54054/1 da linha 4 fica no produto 4", () => {
+    const campo = "52883\n54456\n52877\n54054/1";
+    const pareado = parearCalculosProdutos(campo, 4);
+    expect(pareado.calculos).toEqual(["52883", "54456", "52877", "54054/1"]);
+    expect(pareado.alertas).toEqual([]);
+    expect(pareado.calculos[3]).toBe("54054/1");
   });
 
   it("um produto e um cálculo não gera alerta", () => {
@@ -104,5 +126,45 @@ describe("pareamento produto a produto", () => {
     const porSku = Object.fromEntries(linhas.map(linha => [linha.codigoProduto, linha.calculo]));
     expect(porSku["80.06.001473"]).toBe("57929/1");
     expect(porSku["80.06.001474"]).toBe("57931/1");
+  });
+
+  it("na extração do 168257, o 4º produto recebe 54054/1 sem deslocar os números sem barra", () => {
+    const campo = CONFIG_PIPEDRIVE_PADRAO.campos.calculo;
+    const pacote: PacotePipedrive = {
+      deals: [
+        {
+          id: 168257,
+          title: "Deal 168257",
+          pipeline_id: 6,
+          status: "open",
+          label_ids: [3257],
+          custom_fields: { [campo]: "52883\n54456\n52877\n54054/1" },
+        },
+      ],
+      dealProducts: [1, 2, 3, 4].map(ordem => ({
+        id: 100 + ordem,
+        deal_id: 168257,
+        product_id: ordem,
+        name: `80.06.00000${ordem}`,
+        order_nr: ordem,
+        item_price: 1,
+        quantity: 10,
+      })),
+      products: [1, 2, 3, 4].map(ordem => ({
+        id: ordem,
+        code: `80.06.00000${ordem}`,
+        name: `Produto ${ordem}`,
+      })),
+      organizations: [],
+      users: [],
+      stages: [],
+      pipelines: [],
+      dealFields: [{ key: campo, name: "Número do Cálculo (Deal)" }],
+      productFields: [],
+    };
+    const linhas = extrairLinhasExportacao(pacote, configPadraoParaTeste()).linhas.sort((a, b) =>
+      a.codigoProduto.localeCompare(b.codigoProduto)
+    );
+    expect(linhas.map(linha => linha.calculo)).toEqual(["52883", "54456", "52877", "54054/1"]);
   });
 });
