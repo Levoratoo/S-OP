@@ -2,7 +2,7 @@
  * Completa o arquivo de Colaboração Comercial (Passo a Passo):
  * PV-MTO, CRM, PVxCRM, Resumo R$, Base Ciclo, MTO Variação, RFS, AA/Prev/Real.
  */
-import { and, eq, gte, lte, sql } from "drizzle-orm";
+import { and, eq, gte, lte, sql, type SQL } from "drizzle-orm";
 import { TRPCError } from "@trpc/server";
 import {
   getCicloComercial,
@@ -24,7 +24,13 @@ import {
   type InsertCicloComercialItem,
 } from "../../drizzle/schema";
 import { loadDeParaMap, resolveCodigoAtual } from "./de-para-map";
-import { isCrmSkuCodigoValido } from "@shared/crm-import-helpers";
+import {
+  apostaGenericaSemOrcamentoDeveBloquear,
+  chaveAgregacaoCrm,
+  isCrmSkuCodigoValido,
+  precoChaveCrm,
+  textoPareceSkuGenerico,
+} from "@shared/crm-import-helpers";
 import { ensureProdutoFromCrmImport } from "./crm-produto-auto";
 import { carteiraPvAbertoWhere } from "./carteira-pv-aberto";
 import {
@@ -474,6 +480,8 @@ export type CrmImportRow = {
   temperatura?: string;
   tipo?: string;
   orcamento?: number;
+  /** Token xxxxx/x do produto. A sync do Pipedrive preenche; o Excel pode omitir. */
+  calculo?: string;
   /** Layout TI: data de faturamento / competência da linha. */
   dataFaturamento?: string;
   /** Layout TI: quantidade do mês da linha. */
@@ -494,6 +502,14 @@ export type CrmImportRow = {
   m11?: number;
   m12?: number;
 };
+
+function juntarCalculos(atual: string, novo: string | undefined): string {
+  const texto = (novo || "").trim();
+  if (!texto) return atual;
+  const partes = atual ? atual.split(", ").filter(Boolean) : [];
+  if (!partes.includes(texto)) partes.push(texto);
+  return partes.join(", ").slice(0, 500);
+}
 
 function normalizeCrmTipo(raw: string): string {
   const t = raw
@@ -525,7 +541,47 @@ function parseCrmCompetencia(raw: string | undefined): Date | null {
   return Number.isNaN(d.getTime()) ? null : d;
 }
 
-export async function importCrmParaCiclo(cicloId: number, rows: CrmImportRow[]) {
+export type ImportCrmOptions = {
+  /**
+   * Pipedrive: aposta genérica sem número de cálculo entra com alerta.
+   * O Excel continua bloqueando quando a opção não é passada.
+   */
+  permitirApostaGenericaSemOrcamento?: boolean;
+  /** Devolve os itens e não grava. A sync do Pipedrive grava na própria transação. */
+  somenteMontar?: boolean;
+};
+
+export async function substituirCargaCrmDoCiclo(
+  runner: {
+    delete: (table: typeof cicloComercialItens) => {
+      where: (clause: SQL | undefined) => PromiseLike<unknown>;
+    };
+    insert: (table: typeof cicloComercialItens) => {
+      values: (vals: InsertCicloComercialItem[]) => PromiseLike<unknown>;
+    };
+  },
+  cicloId: number,
+  itens: InsertCicloComercialItem[]
+) {
+  await runner
+    .delete(cicloComercialItens)
+    .where(
+      and(
+        eq(cicloComercialItens.cicloId, cicloId),
+        eq(cicloComercialItens.planoColab, "CRM"),
+        eq(cicloComercialItens.origem, "CRM")
+      )
+    );
+  for (let i = 0; i < itens.length; i += 200) {
+    await runner.insert(cicloComercialItens).values(itens.slice(i, i + 200));
+  }
+}
+
+export async function importCrmParaCiclo(
+  cicloId: number,
+  rows: CrmImportRow[],
+  options?: ImportCrmOptions
+) {
   const db = await getDb();
   if (!db) throw new Error("Database not available");
   const ciclo = await getCicloComercial(cicloId);
@@ -551,6 +607,7 @@ export async function importCrmParaCiclo(cicloId: number, rows: CrmImportRow[]) 
     crmModalidade: string;
     crmTipoNegocio: string;
     orcamento: number;
+    calculo: string;
     valorVenda: number;
     meses: number[];
   };
@@ -583,7 +640,8 @@ export async function importCrmParaCiclo(cicloId: number, rows: CrmImportRow[]) 
       continue;
     }
 
-    const key = `${sku.toUpperCase()}||${crmTipo}`;
+    const precoInformado = toNum(row.valorVenda);
+    const key = chaveAgregacaoCrm(sku, crmTipo, precoInformado);
     if (!byKey.has(key)) {
       byKey.set(key, {
         sku,
@@ -598,13 +656,14 @@ export async function importCrmParaCiclo(cicloId: number, rows: CrmImportRow[]) 
         crmModalidade: (row.modalidade || "").trim(),
         crmTipoNegocio: (row.tipoNegocio || "").trim(),
         orcamento: 0,
-        valorVenda: 0,
+        calculo: "",
+        valorVenda: Number(precoChaveCrm(precoInformado)),
         meses: Array(12).fill(0),
       });
     }
     const agg = byKey.get(key)!;
     agg.orcamento += toNum(row.orcamento);
-    if (toNum(row.valorVenda) > 0) agg.valorVenda = toNum(row.valorVenda);
+    agg.calculo = juntarCalculos(agg.calculo, row.calculo);
     if (row.marca) agg.marca = row.marca;
     if (row.gestor) agg.gestor = row.gestor;
     if (row.descricao) agg.descricao = row.descricao;
@@ -665,16 +724,24 @@ export async function importCrmParaCiclo(cicloId: number, rows: CrmImportRow[]) 
         continue;
       }
     }
-    const generic =
-      /generico|genérico/i.test(agg.sku) ||
-      /generico|genérico/i.test(prod.descricao || "");
+    const generic = textoPareceSkuGenerico(agg.sku, prod.descricao);
     if (generic && agg.crmTipo === "COLABORACAO") {
       erros.push(`${agg.sku}: colaboração não pode usar SKU genérico; classifique como Aposta`);
       continue;
     }
-    if (generic && agg.crmTipo === "APOSTA" && agg.orcamento <= 0) {
+    if (
+      apostaGenericaSemOrcamentoDeveBloquear(
+        generic,
+        agg.crmTipo,
+        agg.orcamento,
+        options?.permitirApostaGenericaSemOrcamento
+      )
+    ) {
       erros.push(`${agg.sku}: aposta com SKU genérico exige orçamento`);
       continue;
+    }
+    if (generic && agg.crmTipo === "APOSTA" && agg.orcamento <= 0) {
+      avisos.push(`${agg.sku}: aposta com SKU genérico sem número de cálculo (importada com alerta)`);
     }
     const meses = emptyMeses();
     let total = 0;
@@ -693,7 +760,7 @@ export async function importCrmParaCiclo(cicloId: number, rows: CrmImportRow[]) 
       planoColab: "CRM",
       sku: agg.sku,
       descricao: agg.descricao || prod.descricao || prod.nome || null,
-      marca: agg.marca || prod.marca,
+      marca: (prod.marca || "").trim() || (agg.marca || "").trim() || null,
       linha: prod.linha,
       tipoEstoque: (prod.tipoEstoque || "MTS") as "MTS" | "MTO",
       tipoMarcaLinha: `${prod.tipoEstoque || "MTS"}-${prod.marca || "SEM-MARCA"}-${prod.linha || "SEM-LINHA"}`,
@@ -714,42 +781,26 @@ export async function importCrmParaCiclo(cicloId: number, rows: CrmImportRow[]) 
       crmTipoNegocio: agg.crmTipoNegocio || null,
       crmCliente: agg.cliente?.trim() || null,
       crmOrcamento: String(agg.orcamento),
+      crmCalculo: agg.calculo || null,
       origem: "CRM",
     });
   }
 
-  if (!itens.length) {
-    return {
-      itensCriados: 0,
-      skusCriados,
-      erros: erros.slice(0, 100),
-      avisos: avisos.slice(0, 50),
-      foraHorizonte,
-    };
-  }
-
-  await db.transaction(async tx => {
-    await tx
-      .delete(cicloComercialItens)
-      .where(
-        and(
-          eq(cicloComercialItens.cicloId, cicloId),
-          eq(cicloComercialItens.planoColab, "CRM"),
-          eq(cicloComercialItens.origem, "CRM")
-        )
-      );
-    for (let i = 0; i < itens.length; i += 200) {
-      await tx.insert(cicloComercialItens).values(itens.slice(i, i + 200));
-    }
-  });
-
-  return {
+  const resumo = {
     itensCriados: itens.length,
     skusCriados,
     erros: erros.slice(0, 100),
     avisos: avisos.slice(0, 50),
     foraHorizonte,
+    ...(options?.somenteMontar ? { itens } : {}),
   };
+  if (!itens.length || options?.somenteMontar) return resumo;
+
+  await db.transaction(async tx => {
+    await substituirCargaCrmDoCiclo(tx, cicloId, itens);
+  });
+
+  return resumo;
 }
 
 export async function getPvVsCrmDetalhado(cicloId: number) {

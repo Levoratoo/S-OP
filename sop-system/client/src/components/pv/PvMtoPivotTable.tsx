@@ -2,8 +2,12 @@ import { useMemo, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import { GradeScroll } from "@/components/grade/GradeScroll";
+import { gradeDescricaoMobile } from "@/components/grade/colunas-fixas";
+import { cn } from "@/lib/utils";
 import { exportToCsv } from "@/lib/exportCsv";
 import { Badge } from "@/components/ui/badge";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { Download, Info } from "lucide-react";
 import { precoOrigemPvLabel, type PrecoOrigemPv } from "@shared/pv-preco-fallback";
 import { formatPreco4Moeda } from "@shared/pv-preco-round";
@@ -32,6 +36,7 @@ type Props = {
   emptyMessage: string;
   extraColumns?: React.ReactNode;
   showClienteFaturado?: boolean;
+  onCadastrar?: (row: PvPivotRow) => void;
 };
 
 function formatQty(value: number) {
@@ -47,6 +52,12 @@ function formatRs(value: number) {
   return value.toLocaleString("pt-BR", { style: "currency", currency: "BRL" });
 }
 
+const pvMarca = "min-w-[88px] max-w-[88px] md:sticky md:left-0 md:z-30";
+const pvCodigo =
+  "sticky left-0 z-30 w-[90px] min-w-[90px] max-w-[90px] md:left-[88px] md:w-auto md:min-w-[104px] md:max-w-[9rem]";
+const pvDescricao =
+  "max-md:w-0 max-md:min-w-0 max-md:max-w-0 max-md:overflow-hidden max-md:border-0 max-md:p-0 md:sticky md:left-[192px] md:z-30 md:w-[18rem] md:min-w-[18rem] md:max-w-[18rem] md:whitespace-normal md:break-words md:align-top md:shadow-[2px_0_0_0_hsl(var(--border))]";
+
 export function PvMtoPivotTable({
   horizonLabels,
   rows: allRows,
@@ -54,6 +65,7 @@ export function PvMtoPivotTable({
   exportFileName,
   emptyMessage,
   showClienteFaturado,
+  onCadastrar,
 }: Props) {
   const [fMarca, setFMarca] = useState("");
   const [fCod, setFCod] = useState("");
@@ -150,11 +162,11 @@ export function PvMtoPivotTable({
           Exportar
         </Button>
       </div>
-      <div className="w-full min-w-0 max-w-full max-h-[70vh] overflow-x-auto overflow-y-auto rounded-md border">
-        <table className="min-w-[1100px] w-full caption-bottom border-separate border-spacing-0 text-sm">
-          <TableHeader>
+      <GradeScroll>
+        <table className="w-max min-w-full caption-bottom border-separate border-spacing-0 text-sm">
+          <TableHeader className="sticky top-0 z-40">
             <TableRow className="bg-sky-800 hover:bg-sky-800">
-              <TableHead colSpan={fixedCols} className="sticky left-0 z-20 bg-sky-800 text-white font-semibold" />
+              <TableHead colSpan={fixedCols} className="z-20 bg-sky-800 font-semibold text-white md:sticky md:left-0" />
               <TableHead
                 colSpan={horizonLabels.length}
                 className="text-center text-white font-semibold border-l border-sky-600"
@@ -164,11 +176,11 @@ export function PvMtoPivotTable({
               <TableHead colSpan={2} className="text-white font-semibold border-l border-sky-600" />
             </TableRow>
             <TableRow className="bg-sky-700 hover:bg-sky-700">
-              <TableHead className="sticky left-0 z-30 min-w-[88px] max-w-[88px] bg-sky-700 text-white">Marca</TableHead>
-              <TableHead className="sticky left-[88px] z-30 min-w-[104px] bg-sky-700 text-white">
-                Cod Item
+              <TableHead className={cn(pvMarca, "bg-sky-700 text-white")}>Marca</TableHead>
+              <TableHead className={cn(pvCodigo, "bg-sky-700 text-white")}>Cod Item</TableHead>
+              <TableHead className={cn(pvDescricao, "bg-sky-700 text-white")}>
+                <span className="hidden md:inline">Descrição</span>
               </TableHead>
-              <TableHead className="min-w-[200px] bg-sky-700 text-white">Descrição</TableHead>
               <TableHead className="min-w-[72px] bg-sky-700 text-white">Tipo</TableHead>
               <TableHead className="min-w-[100px] bg-sky-700 text-white text-right">Preço Unitário</TableHead>
               <TableHead className="min-w-[100px] bg-sky-700 text-white border-r border-sky-600">
@@ -189,14 +201,14 @@ export function PvMtoPivotTable({
               <TableHead className="text-white text-right">R$ Total</TableHead>
             </TableRow>
             <TableRow className="bg-sky-100 dark:bg-sky-950">
-              <TableHead className="sticky left-0 z-30 bg-sky-100 p-1 dark:bg-sky-950">
+              <TableHead className={cn(pvMarca, "bg-sky-100 p-1 dark:bg-sky-950")}>
                 <Input className="h-7 text-xs" placeholder="Filtrar" value={fMarca} onChange={e => setFMarca(e.target.value)} />
               </TableHead>
-              <TableHead className="sticky left-[88px] z-30 bg-sky-100 p-1 dark:bg-sky-950">
-                <Input className="h-7 text-xs" placeholder="Filtrar" value={fCod} onChange={e => setFCod(e.target.value)} />
+              <TableHead className={cn(pvCodigo, "bg-sky-100 p-1 dark:bg-sky-950")}>
+                <Input className="h-7 w-full min-w-0 text-xs" placeholder="Filtrar" value={fCod} onChange={e => setFCod(e.target.value)} />
               </TableHead>
-              <TableHead className="p-1">
-                <Input className="h-7 text-xs" placeholder="Filtrar" value={fDesc} onChange={e => setFDesc(e.target.value)} />
+              <TableHead className={cn(pvDescricao, "bg-sky-100 p-1 dark:bg-sky-950")}>
+                <Input className="hidden h-7 text-xs md:block" placeholder="Filtrar" value={fDesc} onChange={e => setFDesc(e.target.value)} />
               </TableHead>
               <TableHead className="p-1">
                 <Input className="h-7 text-xs" placeholder="Filtrar" value={fTipo} onChange={e => setFTipo(e.target.value)} />
@@ -230,19 +242,40 @@ export function PvMtoPivotTable({
             ) : (
               rows.map((row, idx) => (
                 <TableRow key={`${row.numPedido}-${row.codItem}-${row.precoUnitario}-${idx}`}>
-                  <TableCell className="sticky left-0 z-20 bg-white font-medium dark:bg-slate-950">{row.marca || "—"}</TableCell>
-                  <TableCell className="sticky left-[88px] z-20 bg-white font-mono text-xs dark:bg-slate-950">
+                  <TableCell className={cn(pvMarca, "bg-white font-medium dark:bg-slate-950")}>{row.marca || "—"}</TableCell>
+                  <TableCell className={cn(pvCodigo, "bg-white font-mono text-xs dark:bg-slate-950")}>
                     <div className="flex flex-wrap items-center gap-1">
-                      <span>{row.codItem}</span>
+                      <span className="break-all md:break-normal">{row.codItem}</span>
                       {row.semCadastro ? (
-                        <Badge variant="outline" className="text-[10px] px-1 py-0 h-5">
-                          sem cadastro
-                        </Badge>
+                        onCadastrar ? (
+                          <Tooltip>
+                            <TooltipTrigger asChild>
+                              <button
+                                type="button"
+                                className="cursor-pointer"
+                                aria-label={`Cadastrar item ${row.codItem}`}
+                                onClick={() => onCadastrar(row)}
+                              >
+                                <Badge variant="outline" className="h-5 cursor-pointer px-1 py-0 text-[10px] hover:bg-amber-50">
+                                  sem cadastro
+                                </Badge>
+                              </button>
+                            </TooltipTrigger>
+                            <TooltipContent>Cadastrar item</TooltipContent>
+                          </Tooltip>
+                        ) : (
+                          <Badge variant="outline" className="h-5 px-1 py-0 text-[10px]">
+                            sem cadastro
+                          </Badge>
+                        )
                       ) : null}
                     </div>
+                    <span className={gradeDescricaoMobile} title={row.descricao || ""}>
+                      {row.descricao || "—"}
+                    </span>
                   </TableCell>
-                  <TableCell className="max-w-[240px] whitespace-normal text-xs" title={row.descricao ?? ""}>
-                    {row.descricao || "—"}
+                  <TableCell className={cn(pvDescricao, "bg-white align-top text-xs dark:bg-slate-950")}>
+                    <span className="hidden md:block">{row.descricao || "—"}</span>
                   </TableCell>
                   <TableCell>{row.tipo || "—"}</TableCell>
                   <TableCell className="text-right tabular-nums">
@@ -274,8 +307,8 @@ export function PvMtoPivotTable({
             )}
             {rows.length > 0 && (
               <TableRow className="sticky bottom-0 z-20 bg-muted font-semibold shadow-[0_-1px_0_0_hsl(var(--border))]">
-                <TableCell colSpan={fixedCols} className="sticky bottom-0 left-0 z-30 border-r bg-muted">
-                  Total geral
+                <TableCell colSpan={fixedCols} className="bottom-0 z-30 border-r bg-muted md:sticky md:left-0">
+                  {rows.length === allRows.length ? "Total geral" : `Total das ${rows.length} linhas exibidas`}
                 </TableCell>
                 {filteredTotals.monthTotals.map((v, i) => (
                   <TableCell key={i} className="sticky bottom-0 z-20 bg-muted text-right tabular-nums">
@@ -288,7 +321,7 @@ export function PvMtoPivotTable({
             )}
           </TableBody>
         </table>
-      </div>
+      </GradeScroll>
     </div>
   );
 }
