@@ -11,10 +11,19 @@
  */
 
 /**
- * Número de 3+ dígitos, com opção `/x` opcional.
- * `52883` fica `52883`. `52883 / 2` vira `52883/2`. O hífen não entra no token: é separador.
+ * Número de 3+ dígitos, com opção opcional.
+ * `52883` fica `52883`. `52883 / 2` vira `52883/2`. `55062/ Opção 1` vira `55062/1`.
+ * Barra seguida de espaço e texto (P, M, G) não é sufixo. Hífen e `|` separam.
  */
-const TOKEN_CALCULO = /\d{3,}(?:\s*\/\s*\d+)?/g;
+function regexToken(): RegExp {
+  return /(\d{3,})\s*\/\s*(?:op[cçÇ][aãÃ]o|op)\s*(\d+)|(\d{3,})\s*\/\s*(\d+)|(\d{3,})/gi;
+}
+
+function normalizarToken(match: RegExpMatchArray): string {
+  if (match[1] && match[2]) return `${match[1]}/${match[2]}`;
+  if (match[3] && match[4]) return `${match[3]}/${match[4]}`;
+  return match[5] ?? "";
+}
 
 export type ParseCalculosDeal = {
   tokens: string[];
@@ -29,19 +38,22 @@ function textoCampo(raw: unknown): string {
   return "";
 }
 
-/** Tira os tokens na ordem. Formato inválido só quando sobra texto que não é número. */
+/**
+ * Tira os tokens na ordem. Texto descritivo (P, M, G, GG, PP, letras) não gera alerta.
+ * Formato inválido só quando não há nenhum número de 3 dígitos ou mais.
+ */
 export function parseCalculosDeal(raw: unknown): ParseCalculosDeal {
   const original = textoCampo(raw).replace(/\r/g, "").trim();
   if (!original) return { tokens: [], invalido: false, original: "" };
-  const tokens = Array.from(original.matchAll(TOKEN_CALCULO), item => item[0].replace(/\s+/g, ""));
+  const tokens = Array.from(original.matchAll(regexToken()), normalizarToken).filter(Boolean);
   const resto = original
-    .replace(TOKEN_CALCULO, " ")
+    .replace(regexToken(), " ")
     .replace(/\s+e\s+/gi, " ")
-    .replace(/[,;\n\t\-–—]+/g, " ")
+    .replace(/[|,;\n\t\-–—/]+/g, " ")
     .replace(/\b\d{1,2}\b/g, " ")
     .replace(/\s+/g, " ")
     .trim();
-  return { tokens, invalido: resto.length > 0, original };
+  return { tokens, invalido: tokens.length === 0 && resto.length > 0, original };
 }
 
 export type ProdutoOrdenavel = {
@@ -78,7 +90,7 @@ export type AlertaPareamento =
 
 /**
  * cálculo[i] vai para o produto[i], sem deslocar. Campo vazio não gera alerta.
- * Texto que não é número gera alerta e, se houver tokens válidos, eles ainda são usados.
+ * Texto descritivo é ignorado. O alerta de formato só sai quando não há número válido.
  */
 export function parearCalculosProdutos(campo: unknown, quantidadeProdutos: number): {
   calculos: Array<string | null>;

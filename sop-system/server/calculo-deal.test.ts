@@ -29,10 +29,35 @@ describe("parser do Número do Cálculo", () => {
     expect(parseCalculosDeal("abc")).toMatchObject({ tokens: [], invalido: true, original: "abc" });
     expect(parseCalculosDeal("12")).toMatchObject({ tokens: [], invalido: false });
     expect(parseCalculosDeal("57929/1 abc").tokens).toEqual(["57929/1"]);
-    expect(parseCalculosDeal("57929/1 abc").invalido).toBe(true);
+    expect(parseCalculosDeal("57929/1 abc").invalido).toBe(false);
     const misto = parseCalculosDeal("52883\n54054/1, 54456");
     expect(misto.tokens).toEqual(["52883", "54054/1", "54456"]);
     expect(misto.invalido).toBe(false);
+  });
+
+  it("aceita os 4 valores que ainda geravam formato inválido", () => {
+    const comBarra = parseCalculosDeal("55006 | 55006 | 55007");
+    expect(comBarra.tokens).toEqual(["55006", "55006", "55007"]);
+    expect(comBarra.invalido).toBe(false);
+
+    const dois = parseCalculosDeal("54284 | 54285");
+    expect(dois.tokens).toEqual(["54284", "54285"]);
+    expect(dois.invalido).toBe(false);
+
+    const tamanhos = parseCalculosDeal("55425 - P / 55426 - M");
+    expect(tamanhos.tokens).toEqual(["55425", "55426"]);
+    expect(tamanhos.invalido).toBe(false);
+
+    const opcao = parseCalculosDeal("55062/ Opção 1");
+    expect(opcao.tokens).toEqual(["55062/1"]);
+    expect(opcao.invalido).toBe(false);
+    expect(parseCalculosDeal("55062/ Op 2").tokens).toEqual(["55062/2"]);
+    expect(parseCalculosDeal("55425 - GG / 55426 - PP").tokens).toEqual(["55425", "55426"]);
+
+    expect(parearCalculosProdutos("55006 | 55006 | 55007", 3).alertas).toEqual([]);
+    expect(parearCalculosProdutos("54284 | 54285", 2).calculos).toEqual(["54284", "54285"]);
+    expect(parearCalculosProdutos("55425 - P / 55426 - M", 2).calculos).toEqual(["55425", "55426"]);
+    expect(parearCalculosProdutos("55062/ Opção 1", 1).calculos).toEqual(["55062/1"]);
   });
 });
 
