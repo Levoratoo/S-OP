@@ -30,6 +30,8 @@ import { CrmExcelLayoutError, parseCrmExcel } from "./parse-crm-excel";
 import { PipedriveCrmSync } from "./PipedriveCrmSync";
 import { GradeMts } from "./GradeMts";
 import { GradeScroll } from "@/components/grade/GradeScroll";
+import { cn } from "@/lib/utils";
+import { gradeCodigo, gradeDescricao, gradeDescricaoMobile, gradeDescricaoTexto } from "@/components/grade/colunas-fixas";
 import { CompraPapel } from "./CompraPapel";
 
 type PlanoColab = "MTS" | "PV_MTO" | "CRM";
@@ -641,8 +643,10 @@ export default function Colaboracoes() {
                           <table className="w-max min-w-full border-collapse text-sm">
                             <TableHeader className="sticky top-0 z-30 bg-background [&_th]:bg-background">
                               <TableRow>
-                                <TableHead className="sticky left-0 z-20 w-[7.5rem] min-w-[7.5rem] bg-background">SKU</TableHead>
-                                <TableHead className="sticky left-[7.5rem] z-20 w-[10rem] min-w-[10rem] bg-background sm:w-[20rem] sm:min-w-[20rem]">Descrição</TableHead>
+                                <TableHead className={cn(gradeCodigo, "bg-background")}>SKU</TableHead>
+                                <TableHead className={cn(gradeDescricao, "bg-background")}>
+                                  <span className={gradeDescricaoTexto}>Descrição</span>
+                                </TableHead>
                                 <TableHead>Marca</TableHead>
                                 <TableHead>Gestor</TableHead>
                                 <TableHead className="min-w-[140px]">Modalidade</TableHead>
@@ -675,11 +679,14 @@ export default function Colaboracoes() {
                                   }
                                   return (
                                     <TableRow key={item.id}>
-                                      <TableCell className="sticky left-0 z-20 w-[7.5rem] min-w-[7.5rem] max-w-[7.5rem] bg-background align-top font-medium shadow-[2px_0_0_0_hsl(var(--border))]">
-                                        {item.sku}
+                                      <TableCell className={cn(gradeCodigo, "bg-background font-medium")}>
+                                        <span className="block break-all text-[11px] leading-tight md:text-sm md:break-normal">{item.sku}</span>
+                                        <span className={gradeDescricaoMobile} title={descricaoDoItem(item)}>
+                                          {descricaoDoItem(item)}
+                                        </span>
                                       </TableCell>
-                                      <TableCell className="sticky left-[7.5rem] z-20 w-[10rem] min-w-[10rem] max-w-[10rem] whitespace-normal break-words bg-background align-top shadow-[2px_0_0_0_hsl(var(--border))] sm:left-[7.5rem] sm:w-[20rem] sm:min-w-[20rem] sm:max-w-[20rem]">
-                                        {descricaoDoItem(item)}
+                                      <TableCell className={cn(gradeDescricao, "bg-background")}>
+                                        <span className={gradeDescricaoTexto}>{descricaoDoItem(item)}</span>
                                       </TableCell>
                                       <TableCell>{item.marca || "—"}</TableCell>
                                       <TableCell className="max-w-[120px] truncate" title={item.gestorSnapshot || ""}>

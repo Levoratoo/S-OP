@@ -4,6 +4,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { GradeScroll } from "@/components/grade/GradeScroll";
+import { gradeAno, gradeCodigo, gradeDescricao, gradeDescricaoMobile, gradeDescricaoTexto } from "@/components/grade/colunas-fixas";
 import { Info } from "lucide-react";
 import { cn } from "@/lib/utils";
 import {
@@ -24,12 +25,9 @@ import {
 const MES_KEYS = ["m1", "m2", "m3", "m4", "m5", "m6", "m7", "m8", "m9", "m10", "m11", "m12"] as const;
 const EST_KEYS = ["e1", "e2", "e3", "e4", "e5", "e6", "e7", "e8", "e9", "e10", "e11", "e12"] as const;
 
-const SKU =
-  "sticky left-0 z-30 w-[7.5rem] min-w-[7.5rem] max-w-[7.5rem] align-top shadow-[2px_0_0_0_hsl(var(--border))]";
-const DESC =
-  "sticky left-[7.5rem] z-30 w-[10rem] min-w-[10rem] max-w-[10rem] whitespace-normal break-words align-top sm:w-[20rem] sm:min-w-[20rem] sm:max-w-[20rem] sm:left-[7.5rem] shadow-[2px_0_0_0_hsl(var(--border))]";
-const YOY =
-  "sticky left-[17.5rem] z-30 w-[7rem] min-w-[7rem] align-top text-right sm:left-[27.5rem] shadow-[2px_0_0_0_hsl(var(--border))]";
+const SKU = gradeCodigo;
+const DESC = gradeDescricao;
+const YOY = gradeAno;
 
 const AJUDA_EXCECAO =
   "Exceção se, em algum mês passado, |realizado ÷ previsto − 1| passar da faixa. Previsto é a foto congelada; sem foto, a previsão do ciclo mais recente que cobria o mês; sem esse ciclo, a estatística do job mais recente. Sem base, o mês fica de fora. Previsto 0 com realizado maior que 0 é exceção. Os dois em 0 não são.";
@@ -208,7 +206,9 @@ export function GradeMts({
         <TableHeader className="sticky top-0 z-40 bg-background shadow-sm">
           <TableRow>
             <TableHead rowSpan={2} className={cn(SKU, "bg-background")}>SKU</TableHead>
-            <TableHead rowSpan={2} className={cn(DESC, "bg-background")}>Descrição</TableHead>
+            <TableHead rowSpan={2} className={cn(DESC, "bg-background")}>
+              <span className={gradeDescricaoTexto}>Descrição</span>
+            </TableHead>
             <TableHead rowSpan={2} className={cn(YOY, "bg-background")} title="% do realizado de janeiro até o mês do ciclo, contra os mesmos meses do ano anterior">
               % Ano vs Ano ant.
             </TableHead>
@@ -267,14 +267,19 @@ export function GradeMts({
               return (
                 <TableRow key={`${item.id}-${sku}-${indice}`} className="text-sm">
                   <TableCell className={cn(SKU, fundo, "font-medium")}>
-                    <span className="inline-flex flex-wrap items-center gap-1">
+                    <span className="inline-flex max-w-full flex-wrap items-center gap-1 break-all text-[11px] leading-tight md:text-sm md:break-normal">
                       {item.sku}
                       {item.estatUsouFatorSku ? (
                         <Badge variant="outline" className="px-1 py-0 text-[10px]">Fator %</Badge>
                       ) : null}
                     </span>
+                    <span className={gradeDescricaoMobile} title={descricaoDe(item)}>
+                      {descricaoDe(item)}
+                    </span>
                   </TableCell>
-                  <TableCell className={cn(DESC, fundo)}>{descricaoDe(item)}</TableCell>
+                  <TableCell className={cn(DESC, fundo)}>
+                    <span className={gradeDescricaoTexto}>{descricaoDe(item)}</span>
+                  </TableCell>
                   <TableCell className={cn(YOY, fundo)}>
                     <CelulaYoy
                       atual={atual}
@@ -350,9 +355,13 @@ export function GradeMts({
         {visiveis.length > 0 ? (
           <tfoot>
             <TableRow className="bg-muted font-medium">
-              <TableCell className={cn(SKU, "bg-muted")} />
+              <TableCell className={cn(SKU, "bg-muted text-[10px] leading-tight")} title={soExcecoes ? `Total das ${visiveis.length} exceções` : `Total das ${visiveis.length} linhas`}>
+                <span className="md:hidden">Total {visiveis.length}</span>
+              </TableCell>
               <TableCell className={cn(DESC, "bg-muted text-xs")}>
-                {soExcecoes ? `Total das ${visiveis.length} exceções` : `Total das ${visiveis.length} linhas`}
+                <span className={gradeDescricaoTexto}>
+                  {soExcecoes ? `Total das ${visiveis.length} exceções` : `Total das ${visiveis.length} linhas`}
+                </span>
               </TableCell>
               <TableCell className={cn(YOY, "bg-muted")} />
               <TableCell colSpan={colSpan - 4} />

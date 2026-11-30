@@ -11,6 +11,8 @@ import {
 } from "@/components/ui/select";
 import { TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { GradeScroll } from "@/components/grade/GradeScroll";
+import { gradeCodigo, gradeDescricao, gradeDescricaoMobile, gradeDescricaoTexto } from "@/components/grade/colunas-fixas";
+import { cn } from "@/lib/utils";
 import { CONSOLIDADO_EXCEL_HEADERS } from "@shared/consolidado-arquivo";
 import { textMatchesSearch } from "@shared/text-search";
 import { formatPreco4 } from "@shared/pv-preco-round";
@@ -268,13 +270,13 @@ export function ColaboracaoArquivo({
                   key={header}
                   className={
                     header === "Sku"
-                      ? "sticky left-0 z-20 w-[7.5rem] min-w-[7.5rem] bg-background"
+                      ? cn(gradeCodigo, "z-20 bg-background")
                       : header === "Descrição"
-                        ? "sticky left-[7.5rem] z-20 w-[10rem] min-w-[10rem] bg-background sm:w-[20rem] sm:min-w-[20rem]"
+                        ? cn(gradeDescricao, "z-20 bg-background")
                         : "whitespace-nowrap"
                   }
                 >
-                  {header}
+                  {header === "Descrição" ? <span className={gradeDescricaoTexto}>{header}</span> : header}
                 </TableHead>
               ))}
             </TableRow>
@@ -290,11 +292,14 @@ export function ColaboracaoArquivo({
               preview.map(row => (
                 <TableRow key={`${row.relatorio}-${row.sku}-${row.mes}-${row.tipo}`}>
                   <TableCell className="whitespace-nowrap font-medium">{row.skuMarca}</TableCell>
-                  <TableCell className="sticky left-0 z-10 w-[7.5rem] min-w-[7.5rem] bg-background align-top whitespace-normal break-words shadow-[2px_0_0_0_hsl(var(--border))]">
-                    {row.sku}
+                  <TableCell className={cn(gradeCodigo, "z-10 bg-background")}>
+                    <span className="block break-all text-[11px] leading-tight md:text-sm md:break-normal">{row.sku}</span>
+                    <span className={gradeDescricaoMobile} title={row.descricao || ""}>
+                      {row.descricao || "—"}
+                    </span>
                   </TableCell>
-                  <TableCell className="sticky left-[7.5rem] z-10 w-[10rem] min-w-[10rem] whitespace-normal break-words bg-background align-top shadow-[2px_0_0_0_hsl(var(--border))] sm:w-[20rem] sm:min-w-[20rem]">
-                    {row.descricao}
+                  <TableCell className={cn(gradeDescricao, "z-10 bg-background")}>
+                    <span className={gradeDescricaoTexto}>{row.descricao}</span>
                   </TableCell>
                   <TableCell>{row.linha}</TableCell>
                   <TableCell>{row.marca}</TableCell>
