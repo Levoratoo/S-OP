@@ -1,5 +1,10 @@
 import { describe, expect, it } from "vitest";
-import { ordenarProdutosDoNegocio, parearCalculosProdutos, parseCalculosDeal } from "@shared/calculo-deal";
+import {
+  calculoDoComentario,
+  ordenarProdutosDoNegocio,
+  parearCalculosProdutos,
+  parseCalculosDeal,
+} from "@shared/calculo-deal";
 import { CONFIG_PIPEDRIVE_PADRAO } from "@shared/pipedrive-config";
 import { configPadraoParaTeste, extrairLinhasExportacao, type PacotePipedrive } from "@shared/pipedrive-crm";
 
@@ -58,6 +63,17 @@ describe("parser do Número do Cálculo", () => {
     expect(parearCalculosProdutos("54284 | 54285", 2).calculos).toEqual(["54284", "54285"]);
     expect(parearCalculosProdutos("55425 - P / 55426 - M", 2).calculos).toEqual(["55425", "55426"]);
     expect(parearCalculosProdutos("55062/ Opção 1", 1).calculos).toEqual(["55062/1"]);
+  });
+
+  it("não parte quantidade com milhar e só aceita cálculo inequívoco no comentário", () => {
+    expect(parseCalculosDeal("16.250 à Brito").tokens).toEqual([]);
+    expect(parseCalculosDeal("1.000.000").tokens).toEqual([]);
+    expect(parseCalculosDeal("16.250\n55269/2").tokens).toEqual(["55269/2"]);
+    expect(calculoDoComentario("16.250 à Brito")).toBe("");
+    expect(calculoDoComentario("1.000.000")).toBe("");
+    expect(calculoDoComentario("55187/1 ok")).toBe("55187/1");
+    expect(calculoDoComentario("55187")).toBe("55187");
+    expect(calculoDoComentario("250")).toBe("");
   });
 });
 
@@ -191,5 +207,42 @@ describe("pareamento produto a produto", () => {
       a.codigoProduto.localeCompare(b.codigoProduto)
     );
     expect(linhas.map(linha => linha.calculo)).toEqual(["52883", "54456", "52877", "54054/1"]);
+  });
+
+  it("no deal 187395 a quantidade do comentário não toma o lugar do cálculo", () => {
+    const campo = CONFIG_PIPEDRIVE_PADRAO.campos.calculo;
+    const pacote: PacotePipedrive = {
+      deals: [
+        {
+          id: 187395,
+          title: "Pimpolho",
+          pipeline_id: 6,
+          status: "open",
+          label_ids: [3257],
+          custom_fields: { [campo]: "55269/2" },
+        },
+      ],
+      dealProducts: [
+        {
+          id: 1,
+          deal_id: 187395,
+          product_id: 1,
+          name: "80.06.001000",
+          order_nr: 1,
+          item_price: 1,
+          quantity: 16250,
+          comments: "16.250 à Brito",
+        },
+      ],
+      products: [{ id: 1, code: "80.06.001000", name: "Pimpolho" }],
+      organizations: [],
+      users: [],
+      stages: [],
+      pipelines: [],
+      dealFields: [{ key: campo, name: "Número do Cálculo (Deal)" }],
+      productFields: [],
+    };
+    const linhas = extrairLinhasExportacao(pacote, configPadraoParaTeste()).linhas;
+    expect(linhas[0]?.calculo).toBe("55269/2");
   });
 });

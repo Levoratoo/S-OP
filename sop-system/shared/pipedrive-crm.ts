@@ -19,7 +19,7 @@ import { cicloHorizonCalendar, cicloHorizonIndexFromCalendar } from "@shared/cic
 import { isCicloSomenteLeitura } from "@shared/ciclo-status";
 import { precoUnitario4 } from "@shared/preco-unitario";
 import { orcamentoFromCalculoOr } from "@shared/crm-excel-parse";
-import { ordenarProdutosDoNegocio, parearCalculosProdutos } from "@shared/calculo-deal";
+import { calculoDoComentario, ordenarProdutosDoNegocio, parearCalculosProdutos } from "@shared/calculo-deal";
 import { isCrmSkuCodigoValido, textoPareceSkuGenerico } from "@shared/crm-import-helpers";
 import {
   type ConfigPipedrive,
@@ -822,7 +822,7 @@ export function extrairLinhasExportacao(pacote: PacotePipedrive, configEntrada: 
       const somaInformada = item.sum == null || item.sum === "" ? null : numeroFlex(item.sum);
       const valor = somaInformada == null ? Math.round(preco * quantidade * 100) / 100 : somaInformada;
       const calculo =
-        calculoSeNumerico(item.comments) ||
+        calculoDoComentario(item.comments) ||
         pareamento.calculos[indice] ||
         calculoSeNumerico(produto?.custom_fields?.[config.campos.produtoCalculo]) ||
         "";

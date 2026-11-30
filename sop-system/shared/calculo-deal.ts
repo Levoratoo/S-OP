@@ -11,12 +11,32 @@
  */
 
 /**
- * Número de 3+ dígitos, com opção opcional.
+ * Número de 3+ dígitos solto, com opção opcional.
  * `52883` fica `52883`. `52883 / 2` vira `52883/2`. `55062/ Opção 1` vira `55062/1`.
- * Barra seguida de espaço e texto (P, M, G) não é sufixo. Hífen e `|` separam.
+ * `16.250` e `1.000.000` não viram token: o ponto ou a vírgula grudados em dígito
+ * marcam milhar ou decimal. Barra seguida de texto (P, M, G) não é sufixo.
  */
 function regexToken(): RegExp {
-  return /(\d{3,})\s*\/\s*(?:op[cçÇ][aãÃ]o|op)\s*(\d+)|(\d{3,})\s*\/\s*(\d+)|(\d{3,})/gi;
+  const numero = "(?<![\\d.,])(\\d{3,})(?![.,]\\d)";
+  return new RegExp(
+    `${numero}\\s*\\/\\s*(?:op[cçÇ][aãÃ]o|op)\\s*(\\d+)|${numero}\\s*\\/\\s*(\\d+)|${numero}`,
+    "gi"
+  );
+}
+
+/**
+ * Cálculo no comentário do vínculo: só um número de 5 dígitos ou mais,
+ * sem ponto ou vírgula de milhar/decimal colados, com /N opcional.
+ * `16.250 à Brito` não conta. `55187/1 ok` vira `55187/1`.
+ */
+export function calculoDoComentario(raw: unknown): string {
+  const texto = textoCampo(raw).replace(/\r/g, "").trim();
+  if (!texto) return "";
+  const match = texto.match(
+    /(?<![\d.,])(\d{5,})(?![.,]\d)(?:\s*\/\s*(?:(?:op[cçÇ][aãÃ]o|op)\s*)?(\d+))?/i
+  );
+  if (!match) return "";
+  return match[2] ? `${match[1]}/${match[2]}` : match[1];
 }
 
 function normalizarToken(match: RegExpMatchArray): string {
