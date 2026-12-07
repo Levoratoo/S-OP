@@ -31,6 +31,7 @@ import {
   upsertPrevisaoV6Parametros,
 } from "./services/previsao-v6";
 import XLSX from "xlsx";
+import { mesAlvoAbs, normalizeMesAlvoToIso, parsePrevistoColumnHeader } from "@shared/mes-alvo";
 import { importSystemCadastros } from "./services/system-cadastros-importer";
 import { gerarBasesPrevisaoPython, PrevisaoEtlUserError } from "./services/previsao-etl";
 import { seedDadosMestresOperacionais } from "./services/seed-mestres";
@@ -2142,14 +2143,7 @@ export const appRouter = router({
         const avisos: string[] = [];
         const dupSku = new Map<string, number>();
         const now = new Date();
-        const ultimoFechadoAbs = now.getFullYear() * 12 + now.getMonth();
-
-        const colEhPrevistoQtd = (h: string) => {
-          const t = h.trim();
-          if (/p\s*x\s*r/i.test(t)) return false;
-          if (/^or\b/i.test(t)) return false;
-          return /^p\s+/i.test(t) || /^p\s*m\s*\//i.test(t);
-        };
+        const ultimoFechadoAbs = now.getFullYear() * 12 + (now.getMonth() - 1);
 
         for (const row of rows.slice(headerIdx + 1)) {
           const sku = String(row[codCol] ?? "").trim();
@@ -2157,22 +2151,13 @@ export const appRouter = router({
           dupSku.set(sku, (dupSku.get(sku) ?? 0) + 1);
           const marca = marcaCol >= 0 ? String(row[marcaCol] ?? "").trim() : undefined;
           for (let c = 0; c < header.length; c++) {
-            const h = header[c] || "";
-            if (!colEhPrevistoQtd(h)) continue;
+            const h = String(header[c] ?? "");
+            const iso = parsePrevistoColumnHeader(h);
+            if (!iso) continue;
+            if (mesAlvoAbs(iso) > ultimoFechadoAbs) continue;
             const qtd = Number(row[c]);
             if (!Number.isFinite(qtd)) continue;
-            const mesAlvo = h.replace(/^p\s*/i, "").trim();
-            const mesParts = mesAlvo.toLowerCase().split(/[/-]/);
-            const mesNome = mesParts[0] || "";
-            const meses = ["jan", "fev", "mar", "abr", "mai", "jun", "jul", "ago", "set", "out", "nov", "dez"];
-            const mi = meses.indexOf(mesNome);
-            const yrRaw = parseInt(mesParts[1] || "0", 10);
-            const ano = yrRaw > 0 && yrRaw < 100 ? 2000 + yrRaw : yrRaw;
-            if (mi >= 0 && ano > 0) {
-              const abs = ano * 12 + mi;
-              if (abs > ultimoFechadoAbs) continue;
-            }
-            parsed.push({ sku, marca, mesAlvo, qtd });
+            parsed.push({ sku, marca, mesAlvo: iso, qtd });
           }
         }
 

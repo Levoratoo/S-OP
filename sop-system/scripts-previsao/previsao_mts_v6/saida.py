@@ -57,17 +57,16 @@ def exportar_excel(
     resumo_rows = sorted([asdict(r) for r in pacote.resumo], key=lambda x: -float(x["hist_12m"] or 0))
     cols = [
         "sku",
-        "marca",
         "abc",
         "ciclo_vida",
         "hist_12m",
         "prev_12m",
-        "var_pct",
         "modelo",
         "wmape_backtest",
         "wmape_oficial_12m",
         "fva",
         "confianca",
+        "motivo",
         "flags",
     ]
     resumo_df = pd.DataFrame(resumo_rows)

@@ -28,6 +28,8 @@ from previsao_mts_v6.pipeline import (  # noqa: E402
     mes_inicio_previsao,
     processar_sku,
 )
+from previsao_mts_v6.mes_calendario import indexar_oficial_por_rotulo  # noqa: E402
+from previsao_mts_v6.parallel_run import processar_series_paralelo  # noqa: E402
 from previsao_mts_v6.preparo import agregar_por_codigo_vigente, carregar_vendas_xlsx, preparar_series  # noqa: E402
 from previsao_mts_v6.saida import PacoteSaidaV6, exportar_excel, exportar_json  # noqa: E402
 
@@ -69,6 +71,21 @@ def carregar_previsto_xlsx(caminho: str) -> Dict[str, Dict[str, float]]:
     return out
 
 
+def carregar_cadastro_csv(caminho: str) -> Dict[str, float]:
+    """CSV cadastro: sku[,marca],nivel_mensal (análogo para itens novos)."""
+    analogos: Dict[str, float] = {}
+    with open(caminho, newline="", encoding="utf-8") as f:
+        reader = csv.DictReader(f)
+        for row in reader:
+            sku = str(row.get("sku", row.get("codigo", ""))).strip()
+            if not sku:
+                continue
+            nivel = float(row.get("nivel_mensal", row.get("nivel", 0)) or 0)
+            if nivel > 0:
+                analogos[sku] = nivel
+    return analogos
+
+
 def carregar_oficial_json(caminho: str) -> Dict[str, Dict[str, float]]:
     data = json.loads(Path(caminho).read_text(encoding="utf-8"))
     out: Dict[str, Dict[str, float]] = {}
@@ -78,8 +95,10 @@ def carregar_oficial_json(caminho: str) -> Dict[str, Dict[str, float]]:
         mes = str(row.get("mesAlvo", row.get("mes", ""))).strip()
         qtd = float(row.get("qtd", row.get("qtdPrevista", 0)) or 0)
         key = f"{sku}-{marca}" if marca else sku
-        out.setdefault(key, {})[mes] = qtd
-        out.setdefault(sku, {})[mes] = qtd
+        meses = indexar_oficial_por_rotulo({mes: qtd})
+        for mk, q in meses.items():
+            out.setdefault(key, {})[mk] = q
+            out.setdefault(sku, {})[mk] = q
     return out
 
 
@@ -124,18 +143,17 @@ def executar(
     )
 
     analogos = analogos or {}
-    for prep in series:
-        oficial_map = oficial_all.get(prep.codificacao, oficial_all.get(prep.sku, {}))
-        prev_final, p10, p90, linha, diag, _ = processar_sku(
-            prep,
-            modelos,
-            params,
-            indices_marca,
-            indices_carteira,
-            mes_inicio_cal,
-            oficial_map,
-            analogos.get(prep.sku),
-        )
+    _ = modelos  # lista recriada nos workers quando paralelo
+    resultados = processar_series_paralelo(
+        series,
+        params,
+        indices_marca,
+        indices_carteira,
+        mes_inicio_cal,
+        oficial_all,
+        analogos,
+    )
+    for prep, (prev_final, p10, p90, linha, diag, _) in zip(series, resultados):
         pacote.resumo.append(linha)
         pacote.diagnostico.extend(diag)
         for i, rot in enumerate(meses_fut):
@@ -168,6 +186,7 @@ def main() -> int:
     parser.add_argument("--previsto", default=None, help="Base previsto xlsx (opcional)")
     parser.add_argument("--oficial-json", default=None, help="JSON exportado do banco")
     parser.add_argument("--de-para", default=None, help="CSV de-para antigo,novo")
+    parser.add_argument("--cadastro", default=None, help="CSV cadastro (sku,nivel_mensal análogo)")
     parser.add_argument("--params", default=None, help="JSON com parâmetros")
     args = parser.parse_args()
 
@@ -178,6 +197,7 @@ def main() -> int:
         )
 
     de_para = carregar_de_para_csv(args.de_para) if args.de_para else None
+    analogos = carregar_cadastro_csv(args.cadastro) if args.cadastro else None
     executar(
         args.arquivo,
         args.saida,
@@ -185,6 +205,7 @@ def main() -> int:
         previsto_path=args.previsto,
         oficial_json_path=args.oficial_json,
         de_para_pares=de_para,
+        analogos=analogos,
     )
     return 0
 

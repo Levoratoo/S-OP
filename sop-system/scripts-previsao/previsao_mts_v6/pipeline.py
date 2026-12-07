@@ -27,7 +27,8 @@ from .sazonalidade import (
     indices_para_sku,
     nivel_mensal_medio,
 )
-from .travas import aplicar_travas_pos_selecao, trava_saida_modelo
+from .mes_calendario import indexar_oficial_por_rotulo
+from .travas import aplicar_travas_pos_selecao, hist_base_trava, trava_saida_modelo
 
 
 def merge_flags(*grupos: List[str]) -> str:
@@ -72,10 +73,14 @@ def processar_sku(
 ) -> Tuple[np.ndarray, np.ndarray, np.ndarray, LinhaResumoSku, List[dict], List[dict]]:
     flags_base = list(prep.flags)
     hist_real = prep.hist_12m_real
+    hist_trava = hist_base_trava(prep, params)
+    oficial_idx = indexar_oficial_por_rotulo(dict(oficial_map))
     diagnostico: List[dict] = []
 
     def filtrar(s, h12, prev):
-        return trava_saida_modelo(s, h12, prev, params, serie_real=prep.valores_originais)
+        return trava_saida_modelo(
+            s, hist_trava, prev, params, serie_real=prep.valores_originais
+        )
 
     sem_base = False
     erros_backtest: List[float] = []
@@ -110,7 +115,9 @@ def processar_sku(
         flags_extra = list(flags_base)
     elif prep.ciclo_vida == CicloVida.NOVO:
         idx = indices_para_sku(prep, indices_marca, indices_carteira)
-        prev, fnovo = previsao_novos(prep, idx, mes_inicio_cal, 12, analogo_nivel)
+        prev, fnovo = previsao_novos(
+            prep, idx, mes_inicio_cal, 12, analogo_nivel, params=params
+        )
         modelo_nome = "item_novo"
         wmape_bt = None
         vies_bt = None
@@ -118,7 +125,7 @@ def processar_sku(
         flags_extra = list(flags_base) + list(fnovo) + ["SEM_BASE_TESTE"]
     else:
         sel: SelecaoSku = selecionar_modelo_sku(
-            prep, modelos, params, hist_real, filtrar, prep.valores_originais
+            prep, modelos, params, hist_trava, filtrar, prep.valores_originais
         )
         prev = sel.previsao
         modelo_nome = sel.modelo
@@ -134,6 +141,7 @@ def processar_sku(
                 {
                     "sku": prep.sku,
                     "marca": prep.marca,
+                    "padrao_sb": prep.padrao_sb.value,
                     "modelo": d.nome,
                     "wmape": d.wmape,
                     "vies": d.vies,
@@ -148,11 +156,11 @@ def processar_sku(
     corr = correcao_vies_modelo_backtest(erros_backtest, vies_bt, params)
     prev = aplicar_correcao_vies_vetor(prev, corr)
 
-    trava = aplicar_travas_pos_selecao(prev, hist_real, params)
+    trava = aplicar_travas_pos_selecao(prev, hist_trava, params)
     prev_final = trava.previsao
     flags_trava = trava.flags
 
-    w_of, _, v_of, sem_oficial = acuracia_oficial(prep, oficial_map, params)
+    w_of, _, v_of, sem_oficial = acuracia_oficial(prep, oficial_idx, params)
     flags_of = ["SEM_OFICIAL"] if sem_oficial else []
 
     conf = confianca_de_wmape(wmape_bt, params)

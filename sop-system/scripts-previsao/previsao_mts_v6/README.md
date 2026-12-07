@@ -48,6 +48,19 @@ Fixtures em `tests/fixtures_job21_sintetico.py` reproduzem padrões do job 21 (C
 python -m previsao_mts_v6.compare --v6-json ./job-N.json --v52-xlsx ./job_21_report.xlsx
 ```
 
+### Holdout (treino até AAAA-MM, teste 12 meses seguintes)
+
+```bash
+python -m previsao_mts_v6.compare \
+  --holdout 2025-11 \
+  --vendas-xlsx "./1- Base de Dados Vendas.xlsx" \
+  --oficial-xlsx "./1-BasedeDadosPrevisto.xlsx" \
+  --de-para ./depara.csv \
+  --params ./previsao_v6_params.json
+```
+
+Métricas impressas: WMAPE mensal, viés mensal e WMAPE do total 12M por SKU (v6, naive, média 12M e oficial).
+
 ## Parâmetros
 
 Administração → `/admin/parametros-previsao` (snapshot gravado em `inputMetadataJson` do job).

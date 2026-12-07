@@ -37,4 +37,4 @@ def test_executar_fixture_sintetica():
         assert not curva_eh_plana(vals) or float(np.sum(vals)) == 0
         novo = next(r for r in pacote.resumo if r.sku == "SKU2")
         assert "ITEM_NOVO" in novo.flags
-        assert novo.prev_12m <= max(novo.hist_12m * 2, 1) + 1e-6
+        assert "LIMITADO" not in (novo.flags or "")

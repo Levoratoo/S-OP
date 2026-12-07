@@ -8,8 +8,26 @@ import numpy as np
 
 from .metricas import vies, wmape
 from .params import ParametrosPrevisaoV6
+from .mes_calendario import parse_mes_alvo_to_iso
 from .preparo import SerieSkuPreparada
-from .sazonalidade import distribuir_total_com_indices, nivel_mensal_medio
+from .sazonalidade import distribuir_total_com_indices
+
+
+def nivel_mensal_novo_ponderado(serie: np.ndarray, params: ParametrosPrevisaoV6) -> float:
+    """Média desde 1ª venda com peso maior nos meses com venda recentes."""
+    if len(serie) == 0:
+        return 0.0
+    media_geral = float(np.mean(serie))
+    recentes: list[float] = []
+    for i in range(len(serie) - 1, -1, -1):
+        if serie[i] > 0:
+            recentes.append(float(serie[i]))
+        if len(recentes) >= 3:
+            break
+    media_recente = float(np.mean(recentes)) if recentes else media_geral
+    w = float(params.peso_nivel_recente_novo)
+    w = min(max(w, 0.0), 1.0)
+    return w * media_recente + (1.0 - w) * media_geral
 
 
 def previsao_novos(
@@ -18,13 +36,17 @@ def previsao_novos(
     mes_inicio_calendario: int,
     horizonte: int,
     analogo_nivel_mensal: float | None = None,
+    params: ParametrosPrevisaoV6 | None = None,
 ) -> Tuple[np.ndarray, List[str]]:
     """
     Nível mensal = média desde a 1ª venda (com zeros), distribuído pela sazonalidade da marca.
     Sem anualização (%); total 12M ≈ nível × 12 se índices média=1.
     """
     flags = ["REVISAR_CONSENSO", "ITEM_NOVO"]
-    nivel = analogo_nivel_mensal if analogo_nivel_mensal is not None else nivel_mensal_medio(prep.valores_originais)
+    p = params or ParametrosPrevisaoV6()
+    nivel = analogo_nivel_mensal
+    if nivel is None:
+        nivel = nivel_mensal_novo_ponderado(prep.valores_originais, p)
     total = max(0.0, nivel * horizonte)
     out = distribuir_total_com_indices(total, indices, mes_inicio_calendario, horizonte)
     return out, flags
@@ -52,11 +74,18 @@ def acuracia_oficial(
             if src_i < 0:
                 continue
             rot_p = rotulos[src_i]
-            if rot_p not in oficial_por_mes and rot not in oficial_por_mes:
-                continue
-            p_raw = oficial_por_mes.get(rot_p)
-            if p_raw is None:
-                p_raw = oficial_por_mes.get(rot)
+            candidatos_chave = [rot_p, rot]
+            iso_p = parse_mes_alvo_to_iso(rot_p)
+            iso_r = parse_mes_alvo_to_iso(rot)
+            if iso_p:
+                candidatos_chave.append(iso_p)
+            if iso_r:
+                candidatos_chave.append(iso_r)
+            p_raw = None
+            for ch in candidatos_chave:
+                if ch in oficial_por_mes:
+                    p_raw = oficial_por_mes[ch]
+                    break
             if p_raw is None:
                 continue
             reals.append(float(prep.valores_originais[i]))

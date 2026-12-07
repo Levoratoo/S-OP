@@ -17,10 +17,12 @@ class ParametrosPrevisaoV6:
     # Previsão oficial histórica (versão final do mês; lag parametrizável)
     lag_previsao_oficial: int = 0
     peso_vies_selecao: float = 0.15
+    peso_wmape_mensal: float = 0.5
+    peso_wmape_total12: float = 0.5
     # Backtest rolling
     backtest_meses_min: int = 6
     backtest_meses_max: int = 12
-    horizontes_backtest: tuple[int, ...] = (1, 2, 3)
+    horizontes_backtest: tuple[int, ...] = (1, 3)
     # Correção de viés da previsão oficial
     limite_correcao_vies_pct: float = 15.0
     meses_consistencia_vies: int = 4
@@ -28,8 +30,14 @@ class ParametrosPrevisaoV6:
     # Ciclo de vida
     meses_item_novo: int = 6
     meses_inativo_sem_venda: int = 6
-    # Modelos avançados
+      # Modelos avançados
     meses_min_ets_sarima: int = 24
+    meses_min_sarima: int = 36
+    timeout_fit_modelo_seg: float = 5.0
+    n_jobs: int = 0
+    ratio_tendencia_max: float = 1.5
+    holt_damping: float = 0.98
+    peso_nivel_recente_novo: float = 0.55
     # Crescimento percentual
     meses_min_base_crescimento: int = 3
     volume_min_base_crescimento: float = 1.0

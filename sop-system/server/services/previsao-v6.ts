@@ -13,6 +13,7 @@ import {
   previsaoV6ResumoSku,
 } from "../../drizzle/schema";
 import { getDb } from "../db";
+import { mesAlvoAbs, normalizeMesAlvoToIso } from "../../shared/mes-alvo";
 
 export const PREVISAO_V6_SCRIPT_VERSION = "v6-MTS";
 
@@ -185,12 +186,15 @@ export async function exportPrevisaoOficialHistJson(): Promise<
   const db = await getDb();
   if (!db) return [];
   const rows = await db.select().from(previsaoOficialHist);
-  return rows.map(r => ({
-    sku: r.sku,
-    marca: r.marca,
-    mesAlvo: r.mesAlvo,
-    qtd: Number(r.qtdPrevista) || 0,
-  }));
+  return rows.map(r => {
+    const iso = normalizeMesAlvoToIso(r.mesAlvo) ?? r.mesAlvo;
+    return {
+      sku: r.sku,
+      marca: r.marca,
+      mesAlvo: iso,
+      qtd: Number(r.qtdPrevista) || 0,
+    };
+  });
 }
 
 export async function importPrevisaoOficialHistFromRows(
@@ -200,14 +204,17 @@ export async function importPrevisaoOficialHistFromRows(
   const db = await getDb();
   if (!db) throw new Error("Database not available");
   if (rows.length === 0) return;
-  const values = rows.map(row => ({
-    sku: row.sku.trim(),
-    marca: row.marca?.trim() || null,
-    mesAlvo: row.mesAlvo,
-    qtdPrevista: String(row.qtd),
-    lag: 0,
-    fonte,
-  }));
+  const values = rows.map(row => {
+    const iso = normalizeMesAlvoToIso(row.mesAlvo) ?? row.mesAlvo.trim();
+    return {
+      sku: row.sku.trim(),
+      marca: row.marca?.trim() || null,
+      mesAlvo: iso,
+      qtdPrevista: String(row.qtd),
+      lag: 0,
+      fonte,
+    };
+  });
   const chunk = 200;
   await db.transaction(async tx => {
     await tx.delete(previsaoOficialHist).where(eq(previsaoOficialHist.fonte, fonte));

@@ -6,7 +6,9 @@ from dataclasses import dataclass
 
 import numpy as np
 
+from .ajustes import nivel_mensal_novo_ponderado
 from .params import ParametrosPrevisaoV6
+from .preparo import SerieSkuPreparada, idade_meses_desde_primeira_venda
 
 
 @dataclass
@@ -31,7 +33,8 @@ def trava_saida_modelo(
     *,
     serie_real: np.ndarray | None = None,
 ) -> tuple[bool, str]:
-    referencia = hist12 if hist12 > 0 else hist_12m_real(serie_real or serie_treino)
+    ref_serie = serie_real if serie_real is not None else serie_treino
+    referencia = hist12 if hist12 > 0 else hist_12m_real(ref_serie)
     if referencia <= 0:
         total_p = float(np.sum(prev[:12]))
         if total_p > 1e6:
@@ -104,3 +107,13 @@ def garantir_travas_finais(prev: np.ndarray, hist12_real: float, params: Paramet
     else:
         assert params.ratio_total_min <= ratio <= params.ratio_total_max
     return r.previsao
+
+
+def hist_base_trava(prep: SerieSkuPreparada, params: ParametrosPrevisaoV6) -> float:
+    """Base das travas finais (12M real ou anualizado se série < 12 meses)."""
+    orig = prep.valores_originais
+    idade = idade_meses_desde_primeira_venda(orig)
+    if idade >= 12:
+        return prep.hist_12m_real
+    nivel = nivel_mensal_novo_ponderado(orig, params)
+    return max(0.0, nivel * 12.0)

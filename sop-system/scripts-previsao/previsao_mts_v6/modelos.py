@@ -2,14 +2,15 @@
 
 from __future__ import annotations
 
-import itertools
 import logging
 import math
+import time
 from dataclasses import dataclass
-from typing import Callable, Dict, List
+from typing import Callable, Dict, List, Optional, Tuple
 
 import numpy as np
 
+from .modelo_ctx import ModelFitContext, get_model_fit_context
 from .params import ParametrosPrevisaoV6
 from .preparo import PadraoDemanda
 
@@ -132,11 +133,14 @@ def forecast_ses(serie: np.ndarray, h: int) -> np.ndarray:
         return forecast_media_12m_corridos(serie, h)
 
 
-def forecast_holt(serie: np.ndarray, h: int) -> np.ndarray:
+def forecast_holt(serie: np.ndarray, h: int, damping: float = 0.98) -> np.ndarray:
     if not STATSMODELS_OK or len(serie) < 3:
         return forecast_media_12m_corridos(serie, h)
     try:
-        model = ExponentialSmoothing(serie.astype(float), trend="add", seasonal=None)
+        phi = min(max(float(damping), 0.8), 0.99)
+        model = ExponentialSmoothing(
+            serie.astype(float), trend="add", damped_trend=True, damping_trend=phi, seasonal=None
+        )
         fit = model.fit(optimized=True)
         return _garantir_finito(fit.forecast(h))
     except Exception:
@@ -167,53 +171,103 @@ def forecast_theta(serie: np.ndarray, h: int) -> np.ndarray:
         return forecast_media_12m_corridos(serie, h)
 
 
-def forecast_sarima_auto(serie: np.ndarray, h: int) -> np.ndarray:
-    if not STATSMODELS_OK or len(serie) < 24:
-        return forecast_media_12m_corridos(serie, h)
+Order3 = Tuple[int, int, int]
+Seasonal4 = Tuple[int, int, int, int]
+
+_SARIMA_GRID: List[Tuple[Order3, Seasonal4]] = [
+    ((0, 1, 1), (0, 0, 0, 0)),
+    ((1, 0, 1), (0, 0, 0, 0)),
+    ((0, 1, 1), (0, 1, 1, 12)),
+    ((1, 0, 1), (0, 1, 1, 12)),
+]
+
+
+def selecionar_ordem_sarima(
+    serie: np.ndarray, params: ParametrosPrevisaoV6, ctx: Optional[ModelFitContext] = None
+) -> Tuple[Optional[Order3], Optional[Seasonal4]]:
+    if not STATSMODELS_OK or len(serie) < params.meses_min_sarima:
+        return None, None
+    c = ctx or get_model_fit_context()
+    if c and c.sarima_tentado:
+        return c.sarima_order, c.sarima_seasonal
     y = serie.astype(float)
     best_aic = float("inf")
-    best_forecast: np.ndarray | None = None
-    orders = list(itertools.product([0, 1, 2], [0, 1], [0, 1, 2]))
-    seas = list(itertools.product([0, 1], [0, 1], [0, 1], [12]))
-    tried = 0
-    for order in orders:
-        for sorder in seas:
-            if tried > 40:
-                break
-            tried += 1
-            try:
-                mod = SARIMAX(
-                    y,
-                    order=order,
-                    seasonal_order=sorder,
-                    enforce_stationarity=False,
-                    enforce_invertibility=False,
-                )
-                res = mod.fit(disp=False)
-                if res.aic < best_aic:
-                    best_aic = res.aic
-                    best_forecast = _garantir_finito(res.forecast(h))
-            except Exception:
-                continue
-    if best_forecast is not None:
-        return best_forecast
-    return forecast_media_12m_corridos(serie, h)
+    best: Tuple[Order3, Seasonal4] | None = None
+    t0 = time.time()
+    for order, sorder in _SARIMA_GRID:
+        if time.time() - t0 > params.timeout_fit_modelo_seg:
+            break
+        if c and c.tempo_esgotado():
+            break
+        try:
+            mod = SARIMAX(
+                y,
+                order=order,
+                seasonal_order=sorder,
+                enforce_stationarity=False,
+                enforce_invertibility=False,
+            )
+            res = mod.fit(disp=False)
+            if res.aic < best_aic:
+                best_aic = res.aic
+                best = (order, sorder)
+        except Exception:
+            continue
+    if c:
+        c.sarima_tentado = True
+        if best:
+            c.sarima_order, c.sarima_seasonal = best[0], best[1]
+    if best:
+        return best[0], best[1]
+    return None, None
+
+
+def forecast_sarima_auto(
+    serie: np.ndarray, h: int, params: Optional[ParametrosPrevisaoV6] = None
+) -> np.ndarray:
+    p = params or ParametrosPrevisaoV6()
+    if not STATSMODELS_OK or len(serie) < p.meses_min_sarima:
+        return forecast_media_12m_corridos(serie, h)
+    ctx = get_model_fit_context()
+    order, sorder = selecionar_ordem_sarima(serie, p, ctx)
+    if order is None or sorder is None:
+        return forecast_media_12m_corridos(serie, h)
+    try:
+        mod = SARIMAX(
+            serie.astype(float),
+            order=order,
+            seasonal_order=sorder,
+            enforce_stationarity=False,
+            enforce_invertibility=False,
+        )
+        res = mod.fit(disp=False)
+        return _garantir_finito(res.forecast(h))
+    except Exception:
+        return forecast_media_12m_corridos(serie, h)
 
 
 def lista_modelos(params: ParametrosPrevisaoV6) -> List[ModeloInfo]:
+    damp = params.holt_damping
+
+    def holt_d(s: np.ndarray, h: int) -> np.ndarray:
+        return forecast_holt(s, h, damp)
+
+    def sarima_p(s: np.ndarray, h: int) -> np.ndarray:
+        return forecast_sarima_auto(s, h, params)
+
     return [
         ModeloInfo("naive_sazonal", forecast_naive_sazonal, 1, nivel_plano=False),
         ModeloInfo("mm3", lambda s, h: forecast_media_movel(s, h, 3), 3),
         ModeloInfo("mm6", lambda s, h: forecast_media_movel(s, h, 6), 6),
         ModeloInfo("media_12m", forecast_media_12m_corridos, 1),
         ModeloInfo("ses", forecast_ses, 2),
-        ModeloInfo("holt", forecast_holt, 3),
+        ModeloInfo("holt", holt_d, 3),
         ModeloInfo("croston", forecast_croston_classico, 1),
         ModeloInfo("sba", forecast_sba, 1),
         ModeloInfo("tsb", forecast_tsb, 1),
         ModeloInfo("theta", forecast_theta, 4, nivel_plano=False),
         ModeloInfo("holt_winters", _hw_sazonal, params.meses_min_ets_sarima, nivel_plano=False),
-        ModeloInfo("sarima", forecast_sarima_auto, params.meses_min_ets_sarima, nivel_plano=False),
+        ModeloInfo("sarima", sarima_p, params.meses_min_sarima, nivel_plano=False),
     ]
 
 
@@ -246,5 +300,8 @@ def modelos_para_padrao(padrao: PadraoDemanda, todos: List[ModeloInfo]) -> List[
         nomes = base | inter
         return [m for m in todos if m.nome in nomes]
     if padrao == PadraoDemanda.ERRATICO:
-        return [m for m in todos if m.nome in base | inter - {"sarima"}]
+        return [m for m in todos if m.nome in base | inter | {"sarima"}]
     return [m for m in todos if m.nome in base | {"theta", "holt_winters", "sarima"}]
+
+
+MODELOS_TENDENCIA = frozenset({"holt", "holt_winters", "theta"})
