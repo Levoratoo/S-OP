@@ -2139,22 +2139,63 @@ export const appRouter = router({
         const codCol = header.findIndex(h => /cod/i.test(h));
         const marcaCol = header.findIndex(h => /^marca$/i.test(h.trim()));
         const parsed: Array<{ sku: string; marca?: string; mesAlvo: string; qtd: number }> = [];
+        const avisos: string[] = [];
+        const dupSku = new Map<string, number>();
+        const now = new Date();
+        const ultimoFechadoAbs = now.getFullYear() * 12 + now.getMonth();
+
+        const colEhPrevistoQtd = (h: string) => {
+          const t = h.trim();
+          if (/p\s*x\s*r/i.test(t)) return false;
+          if (/^or\b/i.test(t)) return false;
+          return /^p\s+/i.test(t) || /^p\s*m\s*\//i.test(t);
+        };
+
         for (const row of rows.slice(headerIdx + 1)) {
           const sku = String(row[codCol] ?? "").trim();
           if (!sku) continue;
+          dupSku.set(sku, (dupSku.get(sku) ?? 0) + 1);
           const marca = marcaCol >= 0 ? String(row[marcaCol] ?? "").trim() : undefined;
           for (let c = 0; c < header.length; c++) {
             const h = header[c] || "";
-            if (!/^p\s+/i.test(h) && !/^p m\//i.test(h)) continue;
-            if (/^or\s+m\//i.test(h)) continue;
+            if (!colEhPrevistoQtd(h)) continue;
             const qtd = Number(row[c]);
             if (!Number.isFinite(qtd)) continue;
             const mesAlvo = h.replace(/^p\s*/i, "").trim();
+            const mesParts = mesAlvo.toLowerCase().split(/[/-]/);
+            const mesNome = mesParts[0] || "";
+            const meses = ["jan", "fev", "mar", "abr", "mai", "jun", "jul", "ago", "set", "out", "nov", "dez"];
+            const mi = meses.indexOf(mesNome);
+            const yrRaw = parseInt(mesParts[1] || "0", 10);
+            const ano = yrRaw > 0 && yrRaw < 100 ? 2000 + yrRaw : yrRaw;
+            if (mi >= 0 && ano > 0) {
+              const abs = ano * 12 + mi;
+              if (abs > ultimoFechadoAbs) continue;
+            }
             parsed.push({ sku, marca, mesAlvo, qtd });
           }
         }
-        await importPrevisaoOficialHistFromRows(parsed, "upload_xlsx");
-        return { linhas: parsed.length };
+
+        const dedup = new Map<string, { sku: string; marca?: string; mesAlvo: string; qtd: number }>();
+        for (const row of parsed) {
+          const k = `${row.sku}|${row.marca || ""}|${row.mesAlvo}`;
+          const prev = dedup.get(k);
+          if (prev) {
+            prev.qtd += row.qtd;
+          } else {
+            dedup.set(k, { ...row });
+          }
+        }
+        const merged = Array.from(dedup.values());
+        if (merged.length < parsed.length) {
+          avisos.push(`${parsed.length - merged.length} células duplicadas somadas`);
+        }
+        for (const [sku, n] of dupSku) {
+          if (n > 1) avisos.push(`SKU ${sku} repetido ${n}× na planilha`);
+        }
+
+        await importPrevisaoOficialHistFromRows(merged, "upload_xlsx");
+        return { linhas: merged.length, avisos };
       }),
   }),
 

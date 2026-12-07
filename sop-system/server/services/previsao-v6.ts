@@ -74,56 +74,80 @@ export async function persistPrevisaoV6FromJson(jobId: number, jsonPath: string)
   const raw = await fs.readFile(jsonPath, "utf8");
   const data = JSON.parse(raw) as V6JsonPayload;
 
-  await db.delete(previsaoV6Mensal).where(eq(previsaoV6Mensal.jobId, jobId));
-  await db.delete(previsaoV6ResumoSku).where(eq(previsaoV6ResumoSku.jobId, jobId));
-  await db.delete(previsaoV6Diagnostico).where(eq(previsaoV6Diagnostico.jobId, jobId));
+  const resumoRows = (data.resumo || []).map(r => ({
+    jobId,
+    sku: String(r.sku ?? ""),
+    marca: r.marca ? String(r.marca) : null,
+    classeAbc: r.abc ? String(r.abc) : null,
+    padraoSb: r.padrao_sb ? String(r.padrao_sb) : null,
+    cicloVida: r.ciclo_vida ? String(r.ciclo_vida) : null,
+    hist12m: r.hist_12m != null ? String(r.hist_12m) : null,
+    prev12m: r.prev_12m != null ? String(r.prev_12m) : null,
+    varPct: r.var_pct != null ? String(r.var_pct) : null,
+    modelo: r.modelo ? String(r.modelo) : null,
+    wmapeBacktest: r.wmape_backtest != null ? String(r.wmape_backtest) : null,
+    wmapeOficial12m: r.wmape_oficial_12m != null ? String(r.wmape_oficial_12m) : null,
+    vies: r.vies != null ? String(r.vies) : null,
+    confianca: r.confianca ? String(r.confianca) : null,
+    flags: r.flags ? String(r.flags) : null,
+    motivo: r.motivo ? String(r.motivo) : null,
+    fva: r.fva != null ? String(r.fva) : null,
+    qtdContratual: null,
+  }));
 
-  for (const r of data.resumo || []) {
-    await db.insert(previsaoV6ResumoSku).values({
-      jobId,
-      sku: String(r.sku ?? ""),
-      marca: r.marca ? String(r.marca) : null,
-      classeAbc: r.abc ? String(r.abc) : null,
-      padraoSb: r.padrao_sb ? String(r.padrao_sb) : null,
-      cicloVida: r.ciclo_vida ? String(r.ciclo_vida) : null,
-      hist12m: r.hist_12m != null ? String(r.hist_12m) : null,
-      prev12m: r.prev_12m != null ? String(r.prev_12m) : null,
-      varPct: r.var_pct != null ? String(r.var_pct) : null,
-      modelo: r.modelo ? String(r.modelo) : null,
-      wmapeBacktest: r.wmape_backtest != null ? String(r.wmape_backtest) : null,
-      wmapeOficial12m: r.wmape_oficial_12m != null ? String(r.wmape_oficial_12m) : null,
-      vies: r.vies != null ? String(r.vies) : null,
-      confianca: r.confianca ? String(r.confianca) : null,
-      flags: r.flags ? String(r.flags) : null,
-      motivo: r.motivo ? String(r.motivo) : null,
-      qtdContratual: null,
-    });
-  }
+  const mensalRows = (data.mensal || []).map(m => ({
+    jobId,
+    sku: String(m.sku ?? ""),
+    marca: m.marca ? String(m.marca) : null,
+    mes: String(m.mes ?? ""),
+    qtdPrevista: String(m.qtd_prevista ?? 0),
+    p10: m.p10 != null ? String(m.p10) : null,
+    p90: m.p90 != null ? String(m.p90) : null,
+    modelo: m.modelo ? String(m.modelo) : null,
+  }));
 
-  for (const m of data.mensal || []) {
-    await db.insert(previsaoV6Mensal).values({
-      jobId,
-      sku: String(m.sku ?? ""),
-      marca: m.marca ? String(m.marca) : null,
-      mes: String(m.mes ?? ""),
-      qtdPrevista: String(m.qtd_prevista ?? 0),
-      p10: m.p10 != null ? String(m.p10) : null,
-      p90: m.p90 != null ? String(m.p90) : null,
-      modelo: m.modelo ? String(m.modelo) : null,
-    });
-  }
+  const diagRows = (data.diagnostico || []).map(d => ({
+    jobId,
+    sku: String(d.sku ?? ""),
+    modelo: String(d.modelo ?? ""),
+    wmape: d.wmape != null ? String(d.wmape) : null,
+    vies: d.vies != null ? String(d.vies) : null,
+    descartado: Boolean(d.descartado),
+    motivo: d.motivo ? String(d.motivo) : null,
+  }));
 
-  for (const d of data.diagnostico || []) {
-    await db.insert(previsaoV6Diagnostico).values({
-      jobId,
-      sku: String(d.sku ?? ""),
-      modelo: String(d.modelo ?? ""),
-      wmape: d.wmape != null ? String(d.wmape) : null,
-      vies: d.vies != null ? String(d.vies) : null,
-      descartado: Boolean(d.descartado),
-      motivo: d.motivo ? String(d.motivo) : null,
-    });
-  }
+  const chunk = 250;
+  await db.transaction(async tx => {
+    await tx.delete(previsaoV6Mensal).where(eq(previsaoV6Mensal.jobId, jobId));
+    await tx.delete(previsaoV6ResumoSku).where(eq(previsaoV6ResumoSku.jobId, jobId));
+    await tx.delete(previsaoV6Diagnostico).where(eq(previsaoV6Diagnostico.jobId, jobId));
+    for (let i = 0; i < resumoRows.length; i += chunk) {
+      if (resumoRows.slice(i, i + chunk).length) {
+        await tx.insert(previsaoV6ResumoSku).values(resumoRows.slice(i, i + chunk));
+      }
+    }
+    for (let i = 0; i < mensalRows.length; i += chunk) {
+      if (mensalRows.slice(i, i + chunk).length) {
+        await tx.insert(previsaoV6Mensal).values(mensalRows.slice(i, i + chunk));
+      }
+    }
+    for (let i = 0; i < diagRows.length; i += chunk) {
+      if (diagRows.slice(i, i + chunk).length) {
+        await tx.insert(previsaoV6Diagnostico).values(diagRows.slice(i, i + chunk));
+      }
+    }
+  });
+}
+
+function mensalSortKey(mes: string): number {
+  const m = mes.trim().toLowerCase();
+  const months = ["jan", "fev", "mar", "abr", "mai", "jun", "jul", "ago", "set", "out", "nov", "dez"];
+  const parts = m.split("-");
+  if (parts.length < 2) return 0;
+  const mi = months.indexOf(parts[0]!);
+  const yr = parseInt(parts[1]!, 10);
+  const ano = yr < 100 ? 2000 + yr : yr;
+  return ano * 12 + (mi >= 0 ? mi : 0);
 }
 
 export async function loadPrevisaoV6MensalPorSku(jobId: number) {
@@ -134,18 +158,39 @@ export async function loadPrevisaoV6MensalPorSku(jobId: number) {
     .from(previsaoV6Mensal)
     .where(eq(previsaoV6Mensal.jobId, jobId));
 
-  const bySku = new Map<string, string[]>();
+  const byKey = new Map<string, Array<{ mes: string; qtd: string }>>();
   for (const row of rows) {
-    const key = row.sku.trim().toUpperCase();
-    if (!bySku.has(key)) bySku.set(key, []);
-    bySku.get(key)!.push(String(row.qtdPrevista));
+    const sku = row.sku.trim().toUpperCase();
+    const marca = (row.marca || "").trim();
+    const key = marca ? `${sku}|${marca.toUpperCase()}` : sku;
+    const list = byKey.get(key) ?? [];
+    list.push({ mes: row.mes, qtd: String(row.qtdPrevista) });
+    byKey.set(key, list);
   }
   const result = new Map<string, string[]>();
-  for (const [sku, vals] of bySku) {
+  for (const [key, list] of byKey) {
+    list.sort((a, b) => mensalSortKey(a.mes) - mensalSortKey(b.mes));
+    const vals = list.map(x => x.qtd);
     while (vals.length < 12) vals.push("0");
-    result.set(sku, vals.slice(0, 12));
+    result.set(key, vals.slice(0, 12));
+    const skuOnly = key.split("|")[0]!;
+    if (!result.has(skuOnly)) result.set(skuOnly, vals.slice(0, 12));
   }
   return result;
+}
+
+export async function exportPrevisaoOficialHistJson(): Promise<
+  Array<{ sku: string; marca: string | null; mesAlvo: string; qtd: number }>
+> {
+  const db = await getDb();
+  if (!db) return [];
+  const rows = await db.select().from(previsaoOficialHist);
+  return rows.map(r => ({
+    sku: r.sku,
+    marca: r.marca,
+    mesAlvo: r.mesAlvo,
+    qtd: Number(r.qtdPrevista) || 0,
+  }));
 }
 
 export async function importPrevisaoOficialHistFromRows(
@@ -155,21 +200,22 @@ export async function importPrevisaoOficialHistFromRows(
   const db = await getDb();
   if (!db) throw new Error("Database not available");
   if (rows.length === 0) return;
-  await db.delete(previsaoOficialHist).where(eq(previsaoOficialHist.fonte, fonte));
+  const values = rows.map(row => ({
+    sku: row.sku.trim(),
+    marca: row.marca?.trim() || null,
+    mesAlvo: row.mesAlvo,
+    qtdPrevista: String(row.qtd),
+    lag: 0,
+    fonte,
+  }));
   const chunk = 200;
-  for (let i = 0; i < rows.length; i += chunk) {
-    const slice = rows.slice(i, i + chunk);
-    await db.insert(previsaoOficialHist).values(
-      slice.map(row => ({
-        sku: row.sku.trim(),
-        marca: row.marca?.trim() || null,
-        mesAlvo: row.mesAlvo,
-        qtdPrevista: String(row.qtd),
-        lag: 1,
-        fonte,
-      }))
-    );
-  }
+  await db.transaction(async tx => {
+    await tx.delete(previsaoOficialHist).where(eq(previsaoOficialHist.fonte, fonte));
+    for (let i = 0; i < values.length; i += chunk) {
+      const slice = values.slice(i, i + chunk);
+      if (slice.length) await tx.insert(previsaoOficialHist).values(slice);
+    }
+  });
 }
 
 export function jsonPathForJob(workdir: string, outputFileName: string) {
