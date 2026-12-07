@@ -38,6 +38,9 @@ const PrevisaoPythonViewer = lazy(
 const GerenciamentoUsuarios = lazy(
   () => import("./pages/admin/GerenciamentoUsuarios")
 );
+const ParametrosPrevisao = lazy(
+  () => import("./pages/admin/ParametrosPrevisao")
+);
 const Ajuda = lazy(() => import("./pages/Ajuda"));
 
 function RedirectTo({ href }: { href: string }) {
@@ -110,6 +113,7 @@ function Router() {
 
           <Route path="/admin/usuarios" component={GerenciamentoUsuarios} />
           <Route path="/admin/permissoes" component={GerenciamentoUsuarios} />
+          <Route path="/admin/parametros-previsao" component={ParametrosPrevisao} />
 
           <Route path="/demanda/dashboard">{() => <RedirectTo href="/" />}</Route>
           <Route path="/demanda/previsoes">{() => <RedirectTo href="/demanda/colaboracoes" />}</Route>

@@ -25,6 +25,12 @@ import {
 } from "./services/faturamento-sql-sync";
 import * as sharepoint from "./sharepoint";
 import * as previsaoPythonService from "./previsaoPython";
+import {
+  getPrevisaoV6ParametrosDefault,
+  importPrevisaoOficialHistFromRows,
+  upsertPrevisaoV6Parametros,
+} from "./services/previsao-v6";
+import XLSX from "xlsx";
 import { importSystemCadastros } from "./services/system-cadastros-importer";
 import { gerarBasesPrevisaoPython, PrevisaoEtlUserError } from "./services/previsao-etl";
 import { seedDadosMestresOperacionais } from "./services/seed-mestres";
@@ -1786,6 +1792,7 @@ export const appRouter = router({
           .object({
             dataInicio: z.string().optional(),
             dataFim: z.string().optional(),
+            scriptVersion: z.enum(["v5.2-COMPLETO", "v6-MTS"]).optional(),
           })
           .optional()
       )
@@ -1805,12 +1812,20 @@ export const appRouter = router({
           dataFim: input?.dataFim,
         });
         const createdBy = ctx.user?.email || ctx.user?.name || "usuario";
+        const scriptVersion =
+          input?.scriptVersion || previsaoPythonService.PREVISAO_SCRIPT_V52;
+        const paramsV6 =
+          scriptVersion === previsaoPythonService.PREVISAO_SCRIPT_V6
+            ? await getPrevisaoV6ParametrosDefault()
+            : null;
         const job = await previsaoPythonService.createAndQueuePrevisaoJob({
           createdBy,
           origin: "SYSTEM",
+          scriptVersion,
           sourceMetadata: {
             cadastro: sourceSync.fontes,
             previstoOrigem: bases.stats.previstoOrigem,
+            previsaoV6Params: paramsV6,
           },
           vendas: {
             fileName: "1- Base de Dados Vendas.xlsx",
@@ -2077,6 +2092,70 @@ export const appRouter = router({
           filters: input.filters ?? [],
         })
       ),
+
+    v6ParametrosGet: protectedProcedure.query(async () => {
+      const params = await getPrevisaoV6ParametrosDefault();
+      return params ?? {};
+    }),
+
+    v6ParametrosSet: protectedProcedure
+      .input(z.object({ valorJson: z.record(z.string(), z.unknown()) }))
+      .mutation(async ({ input, ctx }) => {
+        if (ctx.user?.role !== "admin") {
+          throw new TRPCError({ code: "FORBIDDEN", message: "Somente administradores." });
+        }
+        await upsertPrevisaoV6Parametros(input.valorJson, ctx.user?.email || ctx.user?.name);
+        return { ok: true };
+      }),
+
+    v6ImportPrevisaoOficial: protectedProcedure
+      .input(
+        z.object({
+          fileName: z.string().min(1),
+          contentBase64: z.string().min(1),
+        })
+      )
+      .mutation(async ({ input, ctx }) => {
+        if (ctx.user?.role !== "admin") {
+          throw new TRPCError({ code: "FORBIDDEN", message: "Somente administradores." });
+        }
+        const buf = Buffer.from(
+          input.contentBase64.replace(/^data:[^;]+;base64,/, ""),
+          "base64"
+        );
+        const wb = XLSX.read(buf, { type: "buffer" });
+        const sheet = wb.Sheets[wb.SheetNames[0]!];
+        const rows = XLSX.utils.sheet_to_json<(string | number)[]>(sheet, {
+          header: 1,
+          defval: "",
+        });
+        const headerIdx = rows.findIndex(r =>
+          r.some(c => String(c).toLowerCase().includes("cod"))
+        );
+        if (headerIdx < 0) {
+          throw new TRPCError({ code: "BAD_REQUEST", message: "Cabeçalho não encontrado." });
+        }
+        const header = rows[headerIdx]!.map(c => String(c));
+        const codCol = header.findIndex(h => /cod/i.test(h));
+        const marcaCol = header.findIndex(h => /^marca$/i.test(h.trim()));
+        const parsed: Array<{ sku: string; marca?: string; mesAlvo: string; qtd: number }> = [];
+        for (const row of rows.slice(headerIdx + 1)) {
+          const sku = String(row[codCol] ?? "").trim();
+          if (!sku) continue;
+          const marca = marcaCol >= 0 ? String(row[marcaCol] ?? "").trim() : undefined;
+          for (let c = 0; c < header.length; c++) {
+            const h = header[c] || "";
+            if (!/^p\s+/i.test(h) && !/^p m\//i.test(h)) continue;
+            if (/^or\s+m\//i.test(h)) continue;
+            const qtd = Number(row[c]);
+            if (!Number.isFinite(qtd)) continue;
+            const mesAlvo = h.replace(/^p\s*/i, "").trim();
+            parsed.push({ sku, marca, mesAlvo, qtd });
+          }
+        }
+        await importPrevisaoOficialHistFromRows(parsed, "upload_xlsx");
+        return { linhas: parsed.length };
+      }),
   }),
 
   // ==================== NÍVEIS DE ACESSO ====================
