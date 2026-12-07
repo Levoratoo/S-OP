@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
+import itertools
 import logging
 import math
 from dataclasses import dataclass
-from typing import Callable, Dict, List, Optional, Sequence
+from typing import Callable, Dict, List
 
 import numpy as np
 
@@ -39,6 +40,7 @@ class ModeloInfo:
     nome: str
     fn: ModeloFn
     min_meses: int = 1
+    nivel_plano: bool = True
 
 
 def _garantir_finito(arr: np.ndarray, fill: float = 0.0) -> np.ndarray:
@@ -51,7 +53,6 @@ def _garantir_finito(arr: np.ndarray, fill: float = 0.0) -> np.ndarray:
 
 
 def forecast_naive_sazonal(serie: np.ndarray, h: int) -> np.ndarray:
-    """Repete o mesmo mês civil do último ano completo disponível na série."""
     if len(serie) == 0:
         return np.zeros(h)
     ultimo_idx = len(serie) - 1
@@ -59,7 +60,6 @@ def forecast_naive_sazonal(serie: np.ndarray, h: int) -> np.ndarray:
     for j in range(h):
         ref = ultimo_idx - 12 + (j + 1)
         if ref < 0 or ref >= len(serie):
-            # Fallback: média 12M corridos incluindo zeros
             janela = serie[-min(12, len(serie)) :]
             out[j] = float(np.mean(janela)) if len(janela) else 0.0
         else:
@@ -75,30 +75,36 @@ def forecast_media_movel(serie: np.ndarray, h: int, janela: int) -> np.ndarray:
 
 
 def forecast_media_12m_corridos(serie: np.ndarray, h: int) -> np.ndarray:
-    """Média dos últimos 12 meses corridos (inclui zeros), não só meses com venda."""
     janela = serie[-12:] if len(serie) >= 12 else serie
     nivel = float(np.mean(janela)) if len(janela) else 0.0
     return _garantir_finito(np.full(h, nivel))
 
 
-def forecast_croston(serie: np.ndarray, h: int, alpha: float = 0.1) -> np.ndarray:
-    positivos = serie[serie > 0]
-    if len(positivos) == 0:
-        return np.zeros(h)
-    demanda = float(np.mean(positivos))
-    intervalo = len(serie) / len(positivos)
-    nivel = demanda / max(intervalo, 1.0)
+def forecast_croston_classico(serie: np.ndarray, h: int, alpha: float = 0.1) -> np.ndarray:
+    z_hat: float | None = None
+    p_hat: float | None = None
+    q = 0
     for v in serie:
         if v > 0:
-            demanda = alpha * v + (1 - alpha) * demanda
-            nivel = alpha * (v / max(intervalo, 1)) + (1 - alpha) * nivel
+            if z_hat is None:
+                z_hat = float(v)
+                p_hat = float(q + 1) if q > 0 else 1.0
+            else:
+                assert z_hat is not None and p_hat is not None
+                z_hat = alpha * float(v) + (1 - alpha) * z_hat
+                p_hat = alpha * float(q + 1) + (1 - alpha) * p_hat
+            q = 0
+        else:
+            q += 1
+    if z_hat is None or p_hat is None or p_hat <= 0:
+        return np.zeros(h)
+    nivel = z_hat / p_hat
     return _garantir_finito(np.full(h, nivel))
 
 
 def forecast_sba(serie: np.ndarray, h: int, alpha: float = 0.1) -> np.ndarray:
-    base = forecast_croston(serie, 1, alpha)[0]
-    fator = 1.0 - alpha / 2.0
-    return _garantir_finito(np.full(h, base * fator))
+    base = forecast_croston_classico(serie, 1, alpha)[0]
+    return _garantir_finito(np.full(h, base * (1.0 - alpha / 2.0)))
 
 
 def forecast_tsb(serie: np.ndarray, h: int, alpha: float = 0.1, beta: float = 0.1) -> np.ndarray:
@@ -108,32 +114,46 @@ def forecast_tsb(serie: np.ndarray, h: int, alpha: float = 0.1, beta: float = 0.
         ocorreu = 1.0 if v > 0 else 0.0
         prob = beta * ocorreu + (1 - beta) * prob
         if v > 0:
-            demanda = alpha * v + (1 - alpha) * demanda
+            demanda = alpha * float(v) + (1 - alpha) * demanda
         elif demanda == 0 and np.any(serie > 0):
             demanda = float(np.mean(serie[serie > 0]))
     nivel = prob * demanda
     return _garantir_finito(np.full(h, nivel))
 
 
-def _hw_mul(serie: np.ndarray, h: int, seasonal: bool) -> np.ndarray:
-    if not STATSMODELS_OK or len(serie) < 6:
+def forecast_ses(serie: np.ndarray, h: int) -> np.ndarray:
+    if not STATSMODELS_OK or len(serie) < 2:
         return forecast_media_12m_corridos(serie, h)
-    y = serie.astype(float)
-    if seasonal and len(y) >= 24:
-        try:
-            model = ExponentialSmoothing(
-                y, trend="add", seasonal="add", seasonal_periods=12, initialization_method="estimated"
-            )
-            fit = model.fit(optimized=True, use_brute=False)
-            return _garantir_finito(fit.forecast(h))
-        except Exception:
-            pass
     try:
-        model = ExponentialSmoothing(y, trend="add", seasonal=None, initialization_method="estimated")
+        model = ExponentialSmoothing(serie.astype(float), trend=None, seasonal=None)
         fit = model.fit(optimized=True)
         return _garantir_finito(fit.forecast(h))
     except Exception:
         return forecast_media_12m_corridos(serie, h)
+
+
+def forecast_holt(serie: np.ndarray, h: int) -> np.ndarray:
+    if not STATSMODELS_OK or len(serie) < 3:
+        return forecast_media_12m_corridos(serie, h)
+    try:
+        model = ExponentialSmoothing(serie.astype(float), trend="add", seasonal=None)
+        fit = model.fit(optimized=True)
+        return _garantir_finito(fit.forecast(h))
+    except Exception:
+        return forecast_media_12m_corridos(serie, h)
+
+
+def _hw_sazonal(serie: np.ndarray, h: int) -> np.ndarray:
+    if not STATSMODELS_OK or len(serie) < 24:
+        return forecast_media_12m_corridos(serie, h)
+    try:
+        model = ExponentialSmoothing(
+            serie.astype(float), trend="add", seasonal="add", seasonal_periods=12
+        )
+        fit = model.fit(optimized=True)
+        return _garantir_finito(fit.forecast(h))
+    except Exception:
+        return forecast_holt(serie, h)
 
 
 def forecast_theta(serie: np.ndarray, h: int) -> np.ndarray:
@@ -150,44 +170,51 @@ def forecast_theta(serie: np.ndarray, h: int) -> np.ndarray:
 def forecast_sarima_auto(serie: np.ndarray, h: int) -> np.ndarray:
     if not STATSMODELS_OK or len(serie) < 24:
         return forecast_media_12m_corridos(serie, h)
-    try:
-        mod = SARIMAX(
-            serie.astype(float),
-            order=(1, 1, 1),
-            seasonal_order=(1, 0, 1, 12),
-            enforce_stationarity=False,
-            enforce_invertibility=False,
-        )
-        res = mod.fit(disp=False)
-        return _garantir_finito(res.forecast(h))
-    except Exception:
-        return forecast_media_12m_corridos(serie, h)
-
-
-def forecast_lightgbm_global(
-    series_map: Dict[str, np.ndarray], sku: str, h: int, params: ParametrosPrevisaoV6
-) -> np.ndarray:
-    """Opcional — só chamado se params.usar_lightgbm e lib instalada."""
-    if not params.usar_lightgbm or not LIGHTGBM_OK:
-        return forecast_media_12m_corridos(series_map[sku], h)
-    # Implementação mínima global: fallback para benchmark (extensível)
-    return forecast_media_12m_corridos(series_map[sku], h)
+    y = serie.astype(float)
+    best_aic = float("inf")
+    best_forecast: np.ndarray | None = None
+    orders = list(itertools.product([0, 1, 2], [0, 1], [0, 1, 2]))
+    seas = list(itertools.product([0, 1], [0, 1], [0, 1], [12]))
+    tried = 0
+    for order in orders:
+        for sorder in seas:
+            if tried > 40:
+                break
+            tried += 1
+            try:
+                mod = SARIMAX(
+                    y,
+                    order=order,
+                    seasonal_order=sorder,
+                    enforce_stationarity=False,
+                    enforce_invertibility=False,
+                )
+                res = mod.fit(disp=False)
+                if res.aic < best_aic:
+                    best_aic = res.aic
+                    best_forecast = _garantir_finito(res.forecast(h))
+            except Exception:
+                continue
+    if best_forecast is not None:
+        return best_forecast
+    return forecast_media_12m_corridos(serie, h)
 
 
 def lista_modelos(params: ParametrosPrevisaoV6) -> List[ModeloInfo]:
-    modelos: List[ModeloInfo] = [
-        ModeloInfo("naive_sazonal", forecast_naive_sazonal, 1),
+    return [
+        ModeloInfo("naive_sazonal", forecast_naive_sazonal, 1, nivel_plano=False),
         ModeloInfo("mm3", lambda s, h: forecast_media_movel(s, h, 3), 3),
         ModeloInfo("mm6", lambda s, h: forecast_media_movel(s, h, 6), 6),
         ModeloInfo("media_12m", forecast_media_12m_corridos, 1),
-        ModeloInfo("croston", forecast_croston, 1),
+        ModeloInfo("ses", forecast_ses, 2),
+        ModeloInfo("holt", forecast_holt, 3),
+        ModeloInfo("croston", forecast_croston_classico, 1),
         ModeloInfo("sba", forecast_sba, 1),
         ModeloInfo("tsb", forecast_tsb, 1),
-        ModeloInfo("theta", forecast_theta, 4),
-        ModeloInfo("holt_winters", lambda s, h: _hw_mul(s, h, True), params.meses_min_ets_sarima),
-        ModeloInfo("sarima", forecast_sarima_auto, params.meses_min_ets_sarima),
+        ModeloInfo("theta", forecast_theta, 4, nivel_plano=False),
+        ModeloInfo("holt_winters", _hw_sazonal, params.meses_min_ets_sarima, nivel_plano=False),
+        ModeloInfo("sarima", forecast_sarima_auto, params.meses_min_ets_sarima, nivel_plano=False),
     ]
-    return modelos
 
 
 def prever_por_modelo(serie: np.ndarray, modelo: ModeloInfo, h: int) -> np.ndarray:
@@ -201,7 +228,6 @@ def prever_por_modelo(serie: np.ndarray, modelo: ModeloInfo, h: int) -> np.ndarr
 
 
 def escala_12m_vs_nivel(serie: np.ndarray, prev: np.ndarray) -> float:
-    """Razão total 12M previsto / (média mensal × 12) para teste de escala."""
     janela = serie[-12:] if len(serie) >= 12 else serie
     nivel = float(np.mean(janela)) if len(janela) else 0.0
     denom = nivel * 12.0
@@ -211,7 +237,14 @@ def escala_12m_vs_nivel(serie: np.ndarray, prev: np.ndarray) -> float:
 
 
 def modelos_para_padrao(padrao: PadraoDemanda, todos: List[ModeloInfo]) -> List[ModeloInfo]:
+    base = {"naive_sazonal", "mm3", "mm6", "media_12m", "ses", "holt", "theta", "holt_winters", "sarima"}
+    inter = {"croston", "sba", "tsb"}
     if padrao == PadraoDemanda.INTERMITENTE:
-        nomes = {"naive_sazonal", "mm3", "mm6", "media_12m", "croston", "sba", "tsb"}
+        nomes = base | inter - {"holt_winters", "sarima", "holt"}
         return [m for m in todos if m.nome in nomes]
-    return todos
+    if padrao == PadraoDemanda.IRREGULAR:
+        nomes = base | inter
+        return [m for m in todos if m.nome in nomes]
+    if padrao == PadraoDemanda.ERRATICO:
+        return [m for m in todos if m.nome in base | inter - {"sarima"}]
+    return [m for m in todos if m.nome in base | {"theta", "holt_winters", "sarima"}]

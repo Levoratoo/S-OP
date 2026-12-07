@@ -1,11 +1,11 @@
 import numpy as np
 
-from previsao_mts_v6.modelos import forecast_croston, forecast_sba, forecast_tsb
+from previsao_mts_v6.modelos import forecast_croston_classico, forecast_sba, forecast_tsb
 
 
 def test_croston_positivo_finito():
     s = np.array([0, 0, 5, 0, 0, 10, 0, 3], dtype=float)
-    p = forecast_croston(s, 6)
+    p = forecast_croston_classico(s, 6)
     assert np.all(np.isfinite(p))
     assert np.all(p >= 0)
 
