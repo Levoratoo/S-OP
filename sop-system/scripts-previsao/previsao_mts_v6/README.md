@@ -1,0 +1,52 @@
+# Previsão MTS v6
+
+Motor estatístico mensal por SKU para o S&OP Printbag. A v5.2 permanece o padrão; esta versão é selecionável na tela **Previsão de Demanda → Gerar Previsão**.
+
+## Premissas
+
+- Universo: todos os SKUs com `Projetar=true` (MTS e MTO) presentes na base de vendas do ETL.
+- De-Para: cadeias e N:1 consolidados antes do cálculo; **ciclo no De-Para bloqueia o SKU** (flag `DEPARA_ERRO`).
+- Histórico importado de previsto vs realizado é tratado como **versão final do mês**; o lag padrão é 1 (parametrizável).
+- Colunas `OR m/xx` da planilha oficial: ignoradas no importador.
+- **Previsão contratual**: ponto de extensão (`qtd_contratual` / blend) documentado, sem implementação nesta versão.
+- Primeiro mês projetado: mês seguinte ao último mês completo de faturamento.
+
+## Módulos
+
+| Módulo | Função |
+|--------|--------|
+| `preparo.py` | Série por SKU, outliers IQR, ciclo de vida, Syntetos-Boylan, ABC |
+| `modelos.py` | Benchmarks, intermitentes, Theta, HW, SARIMA; LightGBM opcional desligado |
+| `backtest.py` | Rolling origin, WMAPE, seleção vs naive, ensemble top-3 |
+| `travas.py` | Descarte 0,3×–3× e cap total 0,5×–2× do hist 12M |
+| `ajustes.py` | Oficial, viés, itens novos, P10–P90 |
+| `saida.py` | Excel ≤3 abas + JSON para o banco |
+
+## Execução local
+
+```bash
+cd sop-system/scripts-previsao
+python -m previsao_mts_v6.main \
+  --arquivo "1- Base de Dados Vendas.xlsx" \
+  --previsto "1-BasedeDadosPrevisto.xlsx" \
+  --saida relatorio_v6.xlsx
+```
+
+## Testes
+
+```bash
+cd sop-system/scripts-previsao
+python -m pytest previsao_mts_v6/tests -q
+```
+
+Fixtures em `tests/fixtures_job21_sintetico.py` reproduzem padrões do job 21 (Constance, Sonho dos Pés, Lez a Lez, Colcci) **sem dados reais**.
+
+## Compare v5.2 × v6
+
+```bash
+python -m previsao_mts_v6.compare --v6-json ./job-N.json --v52-xlsx ./job_21_report.xlsx
+```
+
+## Parâmetros
+
+Administração → `/admin/parametros-previsao` (snapshot gravado em `inputMetadataJson` do job).
