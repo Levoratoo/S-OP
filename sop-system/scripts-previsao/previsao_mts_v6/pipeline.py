@@ -1,0 +1,193 @@
+"""Orquestração da previsão por SKU (ordem: modelo → sazonalidade → viés → travas)."""
+
+from __future__ import annotations
+
+from typing import Callable, Dict, List, Mapping, Optional, Tuple
+
+import numpy as np
+
+from .ajustes import (
+    acuracia_oficial,
+    aplicar_correcao_vies_vetor,
+    confianca_de_wmape,
+    correcao_vies_modelo_backtest,
+    faixas_p10_p90,
+    previsao_novos,
+    tratar_inativo,
+)
+from .backtest import SelecaoSku, selecionar_modelo_sku
+from .modelos import ModeloInfo
+from .params import ParametrosPrevisaoV6
+from .preparo import CicloVida, SerieSkuPreparada, parse_mes_rotulo, rotulo_mes_pt
+from .saida import LinhaResumoSku
+from .sazonalidade import (
+    aplicar_sazonalidade_se_plana,
+    calcular_indices_carteira,
+    calcular_indices_por_marca,
+    indices_para_sku,
+    nivel_mensal_medio,
+)
+from .travas import aplicar_travas_pos_selecao, trava_saida_modelo
+
+
+def merge_flags(*grupos: List[str]) -> str:
+    visto: set[str] = set()
+    out: List[str] = []
+    for g in grupos:
+        for f in g:
+            f = f.strip()
+            if not f or f in visto:
+                continue
+            visto.add(f)
+            out.append(f)
+    return ",".join(out)
+
+
+def mes_inicio_previsao(ultimo_fechado: str) -> Tuple[int, int, List[str]]:
+    ano, mes = parse_mes_rotulo(ultimo_fechado)
+    mes += 1
+    if mes > 12:
+        mes = 1
+        ano += 1
+    futuros: List[str] = []
+    a, m = ano, mes
+    for _ in range(12):
+        futuros.append(rotulo_mes_pt(a, m))
+        m += 1
+        if m > 12:
+            m = 1
+            a += 1
+    return ano, mes, futuros
+
+
+def processar_sku(
+    prep: SerieSkuPreparada,
+    modelos: List[ModeloInfo],
+    params: ParametrosPrevisaoV6,
+    indices_marca: Mapping[str, np.ndarray],
+    indices_carteira: np.ndarray,
+    mes_inicio_cal: int,
+    oficial_map: Mapping[str, float],
+    analogo_nivel: Optional[float] = None,
+) -> Tuple[np.ndarray, np.ndarray, np.ndarray, LinhaResumoSku, List[dict], List[dict]]:
+    flags_base = list(prep.flags)
+    hist_real = prep.hist_12m_real
+    diagnostico: List[dict] = []
+
+    def filtrar(s, h12, prev):
+        return trava_saida_modelo(s, h12, prev, params, serie_real=prep.valores_originais)
+
+    sem_base = False
+    erros_backtest: List[float] = []
+
+    if prep.de_para_bloqueado:
+        linha = LinhaResumoSku(
+            sku=prep.sku,
+            marca=prep.marca,
+            abc=prep.classe_abc,
+            padrao_sb=prep.padrao_sb.value,
+            ciclo_vida=prep.ciclo_vida.value,
+            hist_12m=hist_real,
+            prev_12m=0.0,
+            var_pct=None,
+            modelo="—",
+            wmape_backtest=None,
+            wmape_oficial_12m=None,
+            vies=None,
+            confianca="BAIXA",
+            flags=merge_flags(flags_base, ["DEPARA_ERRO"]),
+            motivo="De-Para inválido",
+            fva=None,
+        )
+        z = np.zeros(12)
+        return z, z, z, linha, [], diagnostico
+
+    if prep.ciclo_vida == CicloVida.INATIVO:
+        prev = tratar_inativo(12)
+        modelo_nome = "zero_inativo"
+        wmape_bt = None
+        vies_bt = None
+        flags_extra = list(flags_base)
+    elif prep.ciclo_vida == CicloVida.NOVO:
+        idx = indices_para_sku(prep, indices_marca, indices_carteira)
+        prev, fnovo = previsao_novos(prep, idx, mes_inicio_cal, 12, analogo_nivel)
+        modelo_nome = "item_novo"
+        wmape_bt = None
+        vies_bt = None
+        sem_base = True
+        flags_extra = list(flags_base) + list(fnovo) + ["SEM_BASE_TESTE"]
+    else:
+        sel: SelecaoSku = selecionar_modelo_sku(
+            prep, modelos, params, hist_real, filtrar, prep.valores_originais
+        )
+        prev = sel.previsao
+        modelo_nome = sel.modelo
+        wmape_bt = sel.wmape
+        vies_bt = sel.vies
+        sem_base = sel.sem_base_teste
+        erros_backtest = sel.erros_backtest
+        flags_extra = list(flags_base)
+        if sem_base:
+            flags_extra.append("SEM_BASE_TESTE")
+        for d in sel.diagnostico:
+            diagnostico.append(
+                {
+                    "sku": prep.sku,
+                    "marca": prep.marca,
+                    "modelo": d.nome,
+                    "wmape": d.wmape,
+                    "vies": d.vies,
+                    "descartado": d.descartado,
+                    "motivo": d.motivo_descarte,
+                }
+            )
+
+    idx_sku = indices_para_sku(prep, indices_marca, indices_carteira)
+    prev = aplicar_sazonalidade_se_plana(prev, idx_sku, mes_inicio_cal)
+
+    corr = correcao_vies_modelo_backtest(erros_backtest, vies_bt, params)
+    prev = aplicar_correcao_vies_vetor(prev, corr)
+
+    trava = aplicar_travas_pos_selecao(prev, hist_real, params)
+    prev_final = trava.previsao
+    flags_trava = trava.flags
+
+    w_of, _, v_of, sem_oficial = acuracia_oficial(prep, oficial_map, params)
+    flags_of = ["SEM_OFICIAL"] if sem_oficial else []
+
+    conf = confianca_de_wmape(wmape_bt, params)
+    p10, p90 = faixas_p10_p90(prev_final, conf)
+    prev_12 = float(np.sum(prev_final))
+    var_pct = None
+    if hist_real > 0:
+        var_pct = (prev_12 - hist_real) / hist_real * 100.0
+
+    fva = None
+    if w_of is not None and wmape_bt is not None and not sem_oficial:
+        fva = w_of - wmape_bt
+
+    linha = LinhaResumoSku(
+        sku=prep.sku,
+        marca=prep.marca,
+        abc=prep.classe_abc,
+        padrao_sb=prep.padrao_sb.value,
+        ciclo_vida=prep.ciclo_vida.value,
+        hist_12m=hist_real,
+        prev_12m=prev_12,
+        var_pct=var_pct,
+        modelo=modelo_nome,
+        wmape_backtest=wmape_bt,
+        wmape_oficial_12m=w_of,
+        vies=vies_bt,
+        confianca=conf,
+        flags=merge_flags(flags_extra, flags_trava, flags_of),
+        motivo=trava.motivo or ("sem_base" if sem_base else ""),
+        fva=fva,
+    )
+    return prev_final, p10, p90, linha, diagnostico, []
+
+
+def construir_contexto_sazonalidade(preparadas: List[SerieSkuPreparada]):
+    im = calcular_indices_por_marca(preparadas)
+    ic = calcular_indices_carteira(preparadas)
+    return im, ic
