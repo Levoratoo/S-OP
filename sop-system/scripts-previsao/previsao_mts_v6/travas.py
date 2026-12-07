@@ -1,9 +1,8 @@
-"""Travas de sanidade — evita explosões como Constance e regressão linear."""
+"""Travas de sanidade — última etapa do pipeline."""
 
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Tuple
 
 import numpy as np
 
@@ -18,26 +17,28 @@ class ResultadoTrava:
     motivo: str
 
 
-def hist_12m(serie: np.ndarray) -> float:
-    if len(serie) == 0:
+def hist_12m_real(serie_real: np.ndarray) -> float:
+    if len(serie_real) == 0:
         return 0.0
-    return float(np.sum(serie[-12:]))
+    return float(np.sum(serie_real[-12:]))
 
 
 def trava_saida_modelo(
-    serie: np.ndarray,
+    serie_treino: np.ndarray,
     hist12: float,
     prev: np.ndarray,
     params: ParametrosPrevisaoV6,
-) -> Tuple[bool, str]:
-    """Descarta output antes da seleção se estiver fora de [0,3×, 3×] o histórico 12M."""
-    if hist12 <= 0:
+    *,
+    serie_real: np.ndarray | None = None,
+) -> tuple[bool, str]:
+    referencia = hist12 if hist12 > 0 else hist_12m_real(serie_real or serie_treino)
+    if referencia <= 0:
         total_p = float(np.sum(prev[:12]))
         if total_p > 1e6:
             return False, "total_previsto_absurdo_sem_hist"
         return True, ""
     total_p = float(np.sum(prev[:12]))
-    ratio = total_p / hist12
+    ratio = total_p / referencia
     if ratio > params.ratio_modelo_max:
         return False, f"ratio_modelo_alto_{ratio:.2f}"
     if ratio < params.ratio_modelo_min:
@@ -49,40 +50,57 @@ def trava_saida_modelo(
 
 def aplicar_travas_pos_selecao(
     prev: np.ndarray,
-    hist12: float,
+    hist12_real: float,
     params: ParametrosPrevisaoV6,
 ) -> ResultadoTrava:
     flags: list[str] = []
     out = np.array(prev[:12], dtype=float)
     out = np.where(np.isfinite(out), out, 0.0)
     out = np.maximum(out, 0.0)
+    original = out.copy()
 
-    if hist12 <= 0:
+    if hist12_real <= 0:
         if float(np.sum(out)) > 0:
             flags.append("SEM_HIST_12M")
         return ResultadoTrava(previsao=out, flags=flags, valor_original=None, motivo="")
 
     total = float(np.sum(out))
-    ratio = total / hist12
-    if ratio < params.ratio_total_min or ratio > params.ratio_total_max:
+    ratio = total / hist12_real
+    if ratio < params.ratio_total_min:
         flags.append("LIMITADO")
-        alvo = min(max(total, hist12 * params.ratio_total_min), hist12 * params.ratio_total_max)
-        if total > 0:
-            fator = alvo / total
-            out = out * fator
-        else:
-            out = np.full(12, alvo / 12.0)
+        alvo = hist12_real * params.ratio_total_min
+        fator = alvo / total if total > 0 else 0.0
+        out = out * fator if total > 0 else np.full(12, alvo / 12.0)
         return ResultadoTrava(
             previsao=out,
             flags=flags,
-            valor_original=prev[:12].copy(),
+            valor_original=original,
+            motivo=f"total_12m_ratio_{ratio:.3f}",
+        )
+    if ratio > params.ratio_total_max:
+        flags.append("LIMITADO")
+        alvo = hist12_real * params.ratio_total_max
+        fator = alvo / total
+        out = out * fator
+        return ResultadoTrava(
+            previsao=out,
+            flags=flags,
+            valor_original=original,
             motivo=f"total_12m_ratio_{ratio:.3f}",
         )
 
     return ResultadoTrava(previsao=out, flags=flags, valor_original=None, motivo="")
 
 
-def pode_aplicar_crescimento_pct(serie: np.ndarray, params: ParametrosPrevisaoV6) -> bool:
-    positivos = int(np.sum(serie > 0))
-    vol = float(np.sum(serie[-12:]))
-    return positivos >= params.meses_min_base_crescimento and vol >= params.volume_min_base_crescimento
+def garantir_travas_finais(prev: np.ndarray, hist12_real: float, params: ParametrosPrevisaoV6) -> np.ndarray:
+    """Propriedade: após travas, total dentro de [0,5×, 2×] ou flag LIMITADO."""
+    r = aplicar_travas_pos_selecao(prev, hist12_real, params)
+    total = float(np.sum(r.previsao))
+    if hist12_real <= 0:
+        return r.previsao
+    ratio = total / hist12_real
+    if "LIMITADO" in r.flags:
+        assert params.ratio_total_min - 1e-6 <= ratio <= params.ratio_total_max + 1e-6
+    else:
+        assert params.ratio_total_min <= ratio <= params.ratio_total_max
+    return r.previsao
