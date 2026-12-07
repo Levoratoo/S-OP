@@ -2,6 +2,8 @@
  * Passo 3 — desagrega Previsão Final Sugerida (Tipo-Marca-Linha / total 12M)
  * em grade SKU × mês usando sazonalidade por SKU (fallback uniforme in-memory) e rateio (6M preferencial, senão 12M).
  */
+import { promises as fs } from "fs";
+import path from "path";
 import { and, desc, eq } from "drizzle-orm";
 import { precoCadastroProduto, precoUnitario4 } from "@shared/preco-unitario";
 import XLSX from "xlsx";
@@ -510,6 +512,55 @@ export type DesagregarInput = {
   createdBy?: string | null;
 };
 
+function parseRotuloMesPt(rotulo: string): { year: number; month: number } | null {
+  const months = ["jan", "fev", "mar", "abr", "mai", "jun", "jul", "ago", "set", "out", "nov", "dez"];
+  const parts = rotulo.trim().toLowerCase().split("-");
+  if (parts.length < 2) return null;
+  const mi = months.indexOf(parts[0]!);
+  if (mi < 0) return null;
+  const yr = parseInt(parts[1]!, 10);
+  const year = yr < 100 ? 2000 + yr : yr;
+  return { year, month: mi + 1 };
+}
+
+function cicloInicioAposUltimoFechado(ultimoFechado: string): { anoInicio: number; mesInicio: number } | null {
+  const p = parseRotuloMesPt(ultimoFechado);
+  if (!p) return null;
+  let { year, month } = p;
+  month += 1;
+  if (month > 12) {
+    month = 1;
+    year += 1;
+  }
+  return { anoInicio: year, mesInicio: month };
+}
+
+async function resolveV6CicloInicio(jobId: number, input: DesagregarInput) {
+  if (input.anoInicio && input.mesInicio) {
+    return { anoInicio: input.anoInicio, mesInicio: input.mesInicio };
+  }
+  const jobRow = await previsaoPython.getPrevisaoJobById(jobId);
+  if (jobRow?.workdir && jobRow.outputFileName) {
+    const jsonPath = path.join(
+      jobRow.workdir,
+      jobRow.outputFileName.replace(/\.xlsx$/i, ".json")
+    );
+    try {
+      const raw = await fs.readFile(jsonPath, "utf8");
+      const data = JSON.parse(raw) as { job_meta?: { ultimo_mes_fechado?: string } };
+      const ultimo = data.job_meta?.ultimo_mes_fechado;
+      if (ultimo) {
+        const ini = cicloInicioAposUltimoFechado(ultimo);
+        if (ini) return ini;
+      }
+    } catch {
+      // fallback abaixo
+    }
+  }
+  const now = new Date();
+  return { anoInicio: now.getFullYear(), mesInicio: now.getMonth() + 1 };
+}
+
 /** Desagregação v6: curva mensal e1..e12 direto por SKU (sem rateio da Visão Executiva). */
 async function desagregarJobV6ParaCicloComercial(input: DesagregarInput) {
   const db = await getDb();
@@ -522,17 +573,23 @@ async function desagregarJobV6ParaCicloComercial(input: DesagregarInput) {
     );
   }
 
+  const rateios = await computeRateiosPorSku();
+  const deParaMap = await loadDeParaMap();
   const produtosRows = await db.select().from(produtos);
   const prodBySku = new Map<string, (typeof produtosRows)[number]>();
+  const prodBySkuMarca = new Map<string, (typeof produtosRows)[number]>();
+  const byCode = new Map<string, (typeof produtosRows)[number]>();
   for (const p of produtosRows) {
     const sku = (p.codItem || p.codigo || "").trim().toUpperCase();
-    if (sku) prodBySku.set(sku, p);
+    if (sku) {
+      prodBySku.set(sku, p);
+      byCode.set(sku, p);
+    }
+    const mk = `${sku}|${(p.marca || "").trim().toUpperCase()}`;
+    if (sku) prodBySkuMarca.set(mk, p);
   }
 
-  const now = new Date();
-  const defaultStart = new Date(now.getFullYear(), now.getMonth(), 1);
-  const anoInicio = input.anoInicio ?? defaultStart.getFullYear();
-  const mesInicio = input.mesInicio ?? defaultStart.getMonth() + 1;
+  const { anoInicio, mesInicio } = await resolveV6CicloInicio(input.jobId, input);
   const nome =
     input.nomeCiclo ||
     `Ciclo ${String(mesInicio).padStart(2, "0")}/${String(anoInicio).slice(-2)} (job v6 ${input.jobId})`;
@@ -551,9 +608,14 @@ async function desagregarJobV6ParaCicloComercial(input: DesagregarInput) {
   const itens: InsertCicloComercialItem[] = [];
 
   for (const [skuKey, mesesVals] of curvas.entries()) {
-    const prod = prodBySku.get(skuKey);
-    if (!prod || !prod.projetarEstatistica) continue;
-    const sku = (prod.codItem || prod.codigo || skuKey).trim();
+    const skuPart = skuKey.split("|")[0]!.trim().toUpperCase();
+    const marcaPart = skuKey.includes("|") ? skuKey.split("|")[1]!.trim() : "";
+    const prod =
+      (marcaPart ? prodBySkuMarca.get(`${skuPart}|${marcaPart.toUpperCase()}`) : null) ??
+      prodBySku.get(skuPart);
+    if (!prod || !skuProjetarEfetivo(skuPart, byCode, deParaMap)) continue;
+    const sku = (prod.codItem || prod.codigo || skuPart).trim();
+    const rateioInfo = rateios.get(sku.toUpperCase()) ?? rateios.get(skuKey);
     const plano = resolvePlanoColab(
       (prod.tipoEstoque || "MTS") as "MTS" | "MTO",
       prod.tipoNegocio
@@ -590,7 +652,7 @@ async function desagregarJobV6ParaCicloComercial(input: DesagregarInput) {
       estatUsouFatorSku: false,
       valorVendaSnapshot: precoUnitario4(precoCadastroProduto(prod)),
       familiaSnapshot: resolveProdutoFamilia(prod) || null,
-      gestorSnapshot: null,
+      gestorSnapshot: rateioInfo?.gestor ?? null,
       ...estat,
       m1: null,
       m2: null,
@@ -613,12 +675,16 @@ async function desagregarJobV6ParaCicloComercial(input: DesagregarInput) {
     throw new Error("Nenhum SKU com Projetar=true encontrado nas curvas v6.");
   }
 
-  await db.insert(cicloComercialItens).values(itens);
+  const chunk = 200;
+  for (let i = 0; i < itens.length; i += chunk) {
+    await db.insert(cicloComercialItens).values(itens.slice(i, i + chunk));
+  }
+  const pv = await syncPvFromCarteira(cicloId);
   return {
     cicloId,
-    itensCriados: itens.length,
+    itensCriados: itens.length + pv.itensCriados,
     grupos: itens.length,
-    pvMtoDaCarteira: 0,
+    pvMtoDaCarteira: pv.itensCriados,
     modo: "v6" as const,
   };
 }
