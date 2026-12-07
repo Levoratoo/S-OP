@@ -3,14 +3,14 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Dict, List, Optional, Tuple
+from typing import Callable, Dict, List, Optional, Tuple
 
 import numpy as np
 
 from .metricas import vies, wmape
 from .modelos import ModeloInfo, modelos_para_padrao, prever_por_modelo
 from .params import ParametrosPrevisaoV6
-from .preparo import PadraoDemanda, SerieSkuPreparada
+from .preparo import PadraoDemanda, SerieSkuPreparada, winsorizar_iqr
 
 
 @dataclass
@@ -31,7 +31,11 @@ class SelecaoSku:
     vies: float | None
     sem_base_teste: bool
     diagnostico: List[ResultadoModeloSku]
+    erros_backtest: List[float] = field(default_factory=list)
     ensemble_pesos: Dict[str, float] = field(default_factory=dict)
+
+
+ForecastFn = Callable[[np.ndarray, int], np.ndarray]
 
 
 def janela_backtest_meses(serie_len: int, params: ParametrosPrevisaoV6) -> int:
@@ -40,33 +44,67 @@ def janela_backtest_meses(serie_len: int, params: ParametrosPrevisaoV6) -> int:
     return min(params.backtest_meses_max, max(params.backtest_meses_min, serie_len // 4))
 
 
-def rolling_backtest(
-    serie: np.ndarray,
-    modelo: ModeloInfo,
+def metrica_selecao(
+    w_bt: float | None, v_bt: float | None, w_total: float | None, params: ParametrosPrevisaoV6
+) -> float:
+    w = w_bt if w_bt is not None else 1.0
+    v = abs(v_bt or 0.0)
+    wt = w_total if w_total is not None else 0.0
+    return w + params.peso_vies_selecao * v + 0.05 * wt
+
+
+def rolling_backtest_fn(
+    serie_real: np.ndarray,
+    fn: ForecastFn,
     params: ParametrosPrevisaoV6,
-) -> Tuple[float | None, float | None]:
-    n_test = janela_backtest_meses(len(serie), params)
+    min_meses: int = 1,
+) -> Tuple[float | None, float | None, List[float]]:
+    """Treino winsorizado; erro medido na série REAL."""
+    n_test = janela_backtest_meses(len(serie_real), params)
     if n_test < 3:
-        return None, None
+        return None, None, []
 
     reals: List[float] = []
     preds: List[float] = []
+    erros: List[float] = []
+    step = max(1, n_test // 4)
     for h in params.horizontes_backtest:
-        for t in range(n_test, 2, -max(1, n_test // 4)):
-            corte = len(serie) - t
-            if corte < modelo.min_meses:
+        for t in range(n_test, 2, -step):
+            corte = len(serie_real) - t
+            if corte < min_meses:
                 continue
-            treino = serie[:corte]
+            treino_real = serie_real[:corte]
+            treino = winsorizar_iqr(treino_real, params.winsor_iqr_mult)[0]
             alvo_idx = corte + h - 1
-            if alvo_idx >= len(serie):
+            if alvo_idx >= len(serie_real):
                 continue
-            prev = prever_por_modelo(treino, modelo, h)
-            reals.append(float(serie[alvo_idx]))
-            preds.append(float(prev[h - 1]))
+            prev = fn(treino, h)
+            real = float(serie_real[alvo_idx])
+            pred = float(prev[h - 1])
+            reals.append(real)
+            preds.append(pred)
+            erros.append(pred - real)
 
     if not reals:
-        return None, None
-    return wmape(reals, preds), vies(preds, reals)
+        return None, None, []
+    return wmape(reals, preds), vies(preds, reals), erros
+
+
+def backtest_total_12m(
+    serie_real: np.ndarray, fn: ForecastFn, params: ParametrosPrevisaoV6, min_meses: int
+) -> float | None:
+    if len(serie_real) < 13:
+        return None
+    corte = len(serie_real) - 12
+    if corte < min_meses:
+        return None
+    treino = winsorizar_iqr(serie_real[:corte], params.winsor_iqr_mult)[0]
+    prev = fn(treino, 12)
+    real_total = float(np.sum(serie_real[corte:]))
+    if real_total <= 0:
+        return None
+    pred_total = float(np.sum(prev[:12]))
+    return abs(real_total - pred_total) / real_total
 
 
 def selecionar_modelo_sku(
@@ -75,19 +113,32 @@ def selecionar_modelo_sku(
     params: ParametrosPrevisaoV6,
     hist_12m: float,
     filtrar_trava_modelo,
+    serie_real: np.ndarray,
 ) -> SelecaoSku:
-    """filtrar_trava_modelo(serie, hist12, vetor_prev) -> (ok, motivo)."""
+    real = serie_real
+    treino_win = prep.valores
     candidatos = modelos_para_padrao(prep.padrao_sb, modelos)
     diag: List[ResultadoModeloSku] = []
-    ranking: List[Tuple[str, float, np.ndarray]] = []
+    ranking: List[Tuple[str, float, np.ndarray, float | None, float | None, List[float]]] = []
 
     naive_info = next((m for m in candidatos if m.nome == "naive_sazonal"), candidatos[0])
-    wmape_naive, _ = rolling_backtest(prep.valores, naive_info, params)
+
+    def fn_naive(s, h):
+        return prever_por_modelo(s, naive_info, h)
+
+    w_naive, v_naive, _ = rolling_backtest_fn(real, fn_naive, params, naive_info.min_meses)
+    score_naive = metrica_selecao(w_naive, v_naive, backtest_total_12m(real, fn_naive, params, naive_info.min_meses), params)
 
     for m in candidatos:
-        prev12 = prever_por_modelo(prep.valores, m, 12)
-        ok, motivo = filtrar_trava_modelo(prep.valores, hist_12m, prev12)
-        w_bt, v_bt = rolling_backtest(prep.valores, m, params)
+
+        def _make_fn(modelo: ModeloInfo) -> ForecastFn:
+            return lambda s, h, md=modelo: prever_por_modelo(s, md, h)
+
+        fn = _make_fn(m)
+        prev12 = prever_por_modelo(treino_win, m, 12)
+        ok, motivo = filtrar_trava_modelo(treino_win, hist_12m, prev12)
+        w_bt, v_bt, erros = rolling_backtest_fn(real, fn, params, m.min_meses)
+        w_tot = backtest_total_12m(real, fn, params, m.min_meses)
         diag.append(
             ResultadoModeloSku(
                 nome=m.nome,
@@ -100,23 +151,11 @@ def selecionar_modelo_sku(
         )
         if not ok or w_bt is None:
             continue
-        ranking.append((m.nome, w_bt, prev12))
-
-    sem_base = wmape_naive is None and len(ranking) == 0
-
-    if sem_base:
-        prev = prever_por_modelo(prep.valores, naive_info, 12)
-        return SelecaoSku(
-            modelo="naive_sazonal",
-            previsao=prev,
-            wmape=None,
-            vies=None,
-            sem_base_teste=True,
-            diagnostico=diag,
-        )
+        score = metrica_selecao(w_bt, v_bt, w_tot, params)
+        ranking.append((m.nome, score, prev12, w_bt, v_bt, erros))
 
     if not ranking:
-        prev = prever_por_modelo(prep.valores, naive_info, 12)
+        prev = prever_por_modelo(treino_win, naive_info, 12)
         return SelecaoSku(
             modelo=naive_info.nome,
             previsao=prev,
@@ -127,45 +166,75 @@ def selecionar_modelo_sku(
         )
 
     ranking.sort(key=lambda x: x[1])
-    melhor_nome, melhor_wmape, melhor_prev = ranking[0]
-    bench = wmape_naive if wmape_naive is not None else float("inf")
+    melhor = ranking[0]
 
-    if melhor_wmape <= bench:
-        escolhido = (melhor_nome, melhor_wmape, melhor_prev)
-    else:
-        prev_n = prever_por_modelo(prep.valores, naive_info, 12)
-        escolhido = (naive_info.nome, bench, prev_n)
-
-    # Ensemble top-3 por 1/WMAPE
+    # Ensemble top-3
     top3 = ranking[:3]
-    if len(top3) >= 2:
-        pesos_raw = [1.0 / max(x[1], 1e-6) for x in top3]
-        soma_p = sum(pesos_raw)
-        pesos = {top3[i][0]: pesos_raw[i] / soma_p for i in range(len(top3))}
-        blend = np.zeros(12)
-        for nome, _, vet in top3:
-            blend += pesos[nome] * vet
-        if escolhido[1] <= bench * 0.98:
-            final_prev = blend
-            final_nome = "ensemble_top3"
-        else:
-            final_prev = escolhido[2]
-            final_nome = escolhido[0]
-            pesos = {}
-    else:
-        final_prev = escolhido[2]
-        final_nome = escolhido[0]
-        pesos = {}
+    pesos_raw = [1.0 / max(x[1], 1e-6) for x in top3]
+    soma_p = sum(pesos_raw)
+    pesos = {top3[i][0]: pesos_raw[i] / soma_p for i in range(len(top3))}
+    def fn_ensemble(s, h):
+        acc = np.zeros(h)
+        for nome, w in pesos.items():
+            mod = next(md for md in candidatos if md.nome == nome)
+            acc += w * prever_por_modelo(s, mod, h)
+        return acc
 
-    v_sel = next((d.vies for d in diag if d.nome == final_nome), None)
-    w_sel = next((d.wmape for d in diag if d.nome == final_nome), escolhido[1])
+    prev_ens = fn_ensemble(treino_win, 12)
+    ok_e, mot_e = filtrar_trava_modelo(treino_win, hist_12m, prev_ens)
+    w_e, v_e, err_e = rolling_backtest_fn(real, fn_ensemble, params, 1)
+    w_tot_e = backtest_total_12m(real, fn_ensemble, params, 1)
+    score_e = metrica_selecao(w_e, v_e, w_tot_e, params)
+    diag.append(
+        ResultadoModeloSku(
+            nome="ensemble_top3",
+            wmape=w_e,
+            vies=v_e,
+            descartado=not ok_e,
+            motivo_descarte=mot_e,
+            previsao_12m=prev_ens,
+        )
+    )
+
+    escolhido_nome = melhor[0]
+    escolhido_prev = melhor[2]
+    escolhido_w = melhor[3]
+    escolhido_v = melhor[4]
+    escolhido_erros = melhor[5]
+    escolhido_score = melhor[1]
+    escolhido_pesos: Dict[str, float] = {}
+
+    if ok_e and w_e is not None and score_e < escolhido_score:
+        escolhido_nome = "ensemble_top3"
+        escolhido_prev = prev_ens
+        escolhido_w = w_e
+        escolhido_v = v_e
+        escolhido_erros = err_e
+        escolhido_score = score_e
+        escolhido_pesos = pesos
+
+    if score_naive < escolhido_score:
+        escolhido_nome = naive_info.nome
+        escolhido_prev = prever_por_modelo(treino_win, naive_info, 12)
+        escolhido_w = w_naive
+        escolhido_v = v_naive
+        escolhido_erros = []
+        escolhido_pesos = {}
+    elif escolhido_score > score_naive:
+        escolhido_nome = naive_info.nome
+        escolhido_prev = prever_por_modelo(treino_win, naive_info, 12)
+        escolhido_w = w_naive
+        escolhido_v = v_naive
+        escolhido_erros = []
+        escolhido_pesos = {}
 
     return SelecaoSku(
-        modelo=final_nome,
-        previsao=final_prev,
-        wmape=w_sel,
-        vies=v_sel,
+        modelo=escolhido_nome,
+        previsao=escolhido_prev,
+        wmape=escolhido_w,
+        vies=escolhido_v,
         sem_base_teste=False,
         diagnostico=diag,
-        ensemble_pesos=pesos,
+        erros_backtest=escolhido_erros,
+        ensemble_pesos=escolhido_pesos,
     )
