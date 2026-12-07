@@ -53,7 +53,39 @@ def main() -> int:
     parser.add_argument("--depara-csv", default=None)
     parser.add_argument("--cadastro-csv", default=None)
     parser.add_argument("--oficial-xlsx", default=None)
+    parser.add_argument(
+        "--holdout",
+        default=None,
+        help="Último mês de treino (YYYY-MM ou jan-25); avalia os 12 meses seguintes",
+    )
+    parser.add_argument("--params", default=None, help="JSON de parâmetros v6")
+    parser.add_argument("--vendas-xlsx", default=None, help="Base vendas xlsx (holdout)")
+    parser.add_argument("--de-para", default=None, help="CSV de-para (holdout)")
     args = parser.parse_args()
+
+    if args.holdout:
+        from previsao_mts_v6.holdout import avaliar_holdout
+        from previsao_mts_v6.main import carregar_de_para_csv, carregar_previsto_xlsx
+        from previsao_mts_v6.params import ParametrosPrevisaoV6
+        import json as _json
+
+        params = ParametrosPrevisaoV6()
+        if args.params and Path(args.params).exists():
+            params = ParametrosPrevisaoV6.from_dict(
+                _json.loads(Path(args.params).read_text(encoding="utf-8"))
+            )
+        vendas = args.vendas_xlsx or args.vendas_csv
+        if not vendas:
+            print("Holdout requer --vendas-xlsx (ou --vendas-csv se for xlsx).")
+            return 2
+        de_para = carregar_de_para_csv(args.de_para) if args.de_para else None
+        oficial: Dict[str, Dict[str, float]] = {}
+        if args.oficial_xlsx:
+            oficial = carregar_previsto_xlsx(args.oficial_xlsx)
+        r = avaliar_holdout(vendas, args.holdout, params, de_para_pares=de_para, oficial_all=oficial)
+        for k, v in r.items():
+            print(f"{k}: {v}")
+        return 0
 
     v6 = carregar_v6(args.v6_json)
     resumo_v6 = {str(r["sku"]): r for r in v6.get("resumo", [])}
