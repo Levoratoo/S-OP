@@ -538,6 +538,8 @@ async function findPrevisaoV6SourceDir() {
   throw new Error(`Pacote ${V6_PACKAGE_DIR} não encontrado.`);
 }
 
+const INPUT_OFICIAL_JSON_NAME = "previsao_oficial_hist.json";
+
 async function stagePrevisaoV6InWorkdir(workdir: string, writeLog: (line: string) => void) {
   const srcDir = await findPrevisaoV6SourceDir();
   const dest = path.join(workdir, V6_PACKAGE_DIR);
@@ -547,6 +549,18 @@ async function stagePrevisaoV6InWorkdir(workdir: string, writeLog: (line: string
   const params = (await getPrevisaoV6ParametrosDefault()) || {};
   const paramsPath = path.join(workdir, "previsao_v6_params.json");
   await fs.writeFile(paramsPath, JSON.stringify(params, null, 2), "utf8");
+  try {
+    const { exportPrevisaoOficialHistJson } = await import("./services/previsao-v6");
+    const rows = await exportPrevisaoOficialHistJson();
+    if (rows.length > 0) {
+      const oficialPath = path.join(workdir, INPUT_OFICIAL_JSON_NAME);
+      await fs.writeFile(oficialPath, JSON.stringify(rows, null, 2), "utf8");
+      writeLog(`[v6] Previsao oficial exportada do banco (${rows.length} linhas).`);
+    }
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    writeLog(`[v6] Aviso: nao foi possivel exportar previsao oficial: ${msg}`);
+  }
   writeLog(`[v6] Pacote copiado de ${srcDir}`);
   return paramsPath;
 }
@@ -718,6 +732,22 @@ async function runJob(jobId: number) {
       if (hasPrevisto) {
         args.push("--previsto", INPUT_PREVISTO_NAME);
       }
+      const oficialInWorkdir = path.join(effectiveWorkdir, INPUT_OFICIAL_JSON_NAME);
+      const hasOficial = await fs
+        .access(oficialInWorkdir)
+        .then(() => true)
+        .catch(() => false);
+      if (hasOficial) {
+        args.push("--oficial-json", INPUT_OFICIAL_JSON_NAME);
+      }
+      const deParaInWorkdir = path.join(effectiveWorkdir, "de_para.csv");
+      const hasDePara = await fs
+        .access(deParaInWorkdir)
+        .then(() => true)
+        .catch(() => false);
+      if (hasDePara) {
+        args.push("--de-para", "de_para.csv");
+      }
     } else {
       const scriptPath = await findScriptPath();
       const scriptBuffer = await fs.readFile(scriptPath);
@@ -842,7 +872,16 @@ async function runJob(jobId: number) {
           writeLog(`[job ${jobId}] Resultados v6 persistidos no banco.`);
         } catch (persistErr) {
           const msg = persistErr instanceof Error ? persistErr.message : String(persistErr);
-          writeLog(`[job ${jobId}] Aviso: falha ao persistir v6 no banco: ${msg}`);
+          writeLog(`[job ${jobId}] Falha ao persistir v6 no banco: ${msg}`);
+          await db.updatePrevisaoPythonJob(jobId, {
+            status: "ERROR",
+            finishedAt: new Date(),
+            exitCode: 1,
+            outputFileName: outputName,
+            message: `Saida gerada mas persistencia no banco falhou: ${msg}`,
+          });
+          writeLog(`[job ${jobId}] Falha: persistencia v6.`);
+          return;
         }
       }
       await db.updatePrevisaoPythonJob(jobId, {
