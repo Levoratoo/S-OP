@@ -3,47 +3,104 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { Textarea } from "@/components/ui/textarea";
 import { trpc } from "@/lib/trpc";
 import { Loader2, Save, Upload } from "lucide-react";
 import { toast } from "sonner";
+
+type ParamForm = {
+  ratio_total_min: number;
+  ratio_total_max: number;
+  lag_previsao_oficial: number;
+  meses_item_novo: number;
+  meses_inativo_sem_venda: number;
+  limite_correcao_vies_pct: number;
+  peso_vies_selecao: number;
+};
+
+const DEFAULT_FORM: ParamForm = {
+  ratio_total_min: 0.5,
+  ratio_total_max: 2,
+  lag_previsao_oficial: 0,
+  meses_item_novo: 6,
+  meses_inativo_sem_venda: 6,
+  limite_correcao_vies_pct: 15,
+  peso_vies_selecao: 0.15,
+};
+
+function readAsBase64(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      const result = String(reader.result || "");
+      const b64 = result.includes(",") ? result.split(",")[1]! : result;
+      resolve(b64);
+    };
+    reader.onerror = () => reject(reader.error);
+    reader.readAsDataURL(file);
+  });
+}
 
 export default function ParametrosPrevisao() {
   const { data, isLoading } = trpc.previsaoPython.v6ParametrosGet.useQuery();
   const setMutation = trpc.previsaoPython.v6ParametrosSet.useMutation();
   const importMutation = trpc.previsaoPython.v6ImportPrevisaoOficial.useMutation();
-  const [jsonText, setJsonText] = useState("{}");
+  const [form, setForm] = useState<ParamForm>(DEFAULT_FORM);
 
   useEffect(() => {
-    if (data) {
-      setJsonText(JSON.stringify(data, null, 2));
-    }
+    if (!data || typeof data !== "object") return;
+    setForm(prev => ({
+      ...prev,
+      ratio_total_min: Number(data.ratio_total_min ?? prev.ratio_total_min),
+      ratio_total_max: Number(data.ratio_total_max ?? prev.ratio_total_max),
+      lag_previsao_oficial: Number(data.lag_previsao_oficial ?? prev.lag_previsao_oficial),
+      meses_item_novo: Number(data.meses_item_novo ?? prev.meses_item_novo),
+      meses_inativo_sem_venda: Number(data.meses_inativo_sem_venda ?? prev.meses_inativo_sem_venda),
+      limite_correcao_vies_pct: Number(data.limite_correcao_vies_pct ?? prev.limite_correcao_vies_pct),
+      peso_vies_selecao: Number(data.peso_vies_selecao ?? prev.peso_vies_selecao),
+    }));
   }, [data]);
 
   const salvar = async () => {
-    try {
-      const parsed = JSON.parse(jsonText) as Record<string, unknown>;
-      await setMutation.mutateAsync({ valorJson: parsed });
-      toast.success("Parâmetros v6 salvos.");
-    } catch (e) {
-      toast.error(e instanceof Error ? e.message : "JSON inválido");
+    if (form.ratio_total_min <= 0 || form.ratio_total_max < form.ratio_total_min) {
+      toast.error("Travas inválidas: min deve ser > 0 e max ≥ min.");
+      return;
     }
+    if (form.lag_previsao_oficial < 0) {
+      toast.error("Lag da previsão oficial não pode ser negativo.");
+      return;
+    }
+    const merged = { ...(data && typeof data === "object" ? data : {}), ...form };
+    await setMutation.mutateAsync({ valorJson: merged });
+    toast.success("Parâmetros v6 salvos.");
   };
 
   const onUploadOficial = async (file: File | null) => {
     if (!file) return;
-    const buf = await file.arrayBuffer();
-    const b64 = btoa(String.fromCharCode(...new Uint8Array(buf)));
     try {
+      const b64 = await readAsBase64(file);
       const res = await importMutation.mutateAsync({
         fileName: file.name,
         contentBase64: b64,
       });
-      toast.success(`Importadas ${res.linhas} células P (previsto oficial).`);
+      const avisos = res.avisos?.length ? ` (${res.avisos.join("; ")})` : "";
+      toast.success(`Importadas ${res.linhas} células P (previsto oficial).${avisos}`);
     } catch (e) {
       toast.error(e instanceof Error ? e.message : String(e));
     }
   };
+
+  const numField = (key: keyof ParamForm, label: string, step = "0.01") => (
+    <div className="space-y-1">
+      <Label htmlFor={key}>{label}</Label>
+      <Input
+        id={key}
+        type="number"
+        step={step}
+        value={form[key]}
+        onChange={e => setForm(f => ({ ...f, [key]: Number(e.target.value) }))}
+      />
+    </div>
+  );
 
   return (
     <div className="mx-auto max-w-3xl space-y-6 p-6">
@@ -51,30 +108,32 @@ export default function ParametrosPrevisao() {
         <CardHeader>
           <CardTitle>Parâmetros — Previsão MTS v6</CardTitle>
           <CardDescription>
-            Travas, lag da previsão oficial, janela de backtest e critérios de SKU novo/inativo.
-            A v5.2 não usa estes valores.
+            Travas, lag da previsão oficial (versão final do mês; padrão 0), ciclo de vida e correção
+            de viés do modelo. A v5.2 não usa estes valores.
           </CardDescription>
         </CardHeader>
-        <CardContent className="space-y-4">
+        <CardContent className="grid gap-4 sm:grid-cols-2">
           {isLoading ? (
             <Loader2 className="h-6 w-6 animate-spin" />
           ) : (
             <>
-              <Label htmlFor="params-json">JSON (chave default)</Label>
-              <Textarea
-                id="params-json"
-                className="min-h-[280px] font-mono text-xs"
-                value={jsonText}
-                onChange={e => setJsonText(e.target.value)}
-              />
-              <Button onClick={() => void salvar()} disabled={setMutation.isPending}>
-                {setMutation.isPending ? (
-                  <Loader2 className="mr-2 h-4 w-4 animate-spin" />
-                ) : (
-                  <Save className="mr-2 h-4 w-4" />
-                )}
-                Salvar parâmetros
-              </Button>
+              {numField("ratio_total_min", "Trava mínima (× hist 12M)")}
+              {numField("ratio_total_max", "Trava máxima (× hist 12M)")}
+              {numField("lag_previsao_oficial", "Lag previsão oficial (meses)", "1")}
+              {numField("meses_item_novo", "Meses SKU novo", "1")}
+              {numField("meses_inativo_sem_venda", "Meses inativo sem venda", "1")}
+              {numField("limite_correcao_vies_pct", "Limite correção viés (%)", "1")}
+              {numField("peso_vies_selecao", "Peso |viés| na seleção")}
+              <div className="sm:col-span-2">
+                <Button onClick={() => void salvar()} disabled={setMutation.isPending}>
+                  {setMutation.isPending ? (
+                    <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+                  ) : (
+                    <Save className="mr-2 h-4 w-4" />
+                  )}
+                  Salvar parâmetros
+                </Button>
+              </div>
             </>
           )}
         </CardContent>
@@ -84,8 +143,7 @@ export default function ParametrosPrevisao() {
         <CardHeader>
           <CardTitle>Previsão oficial histórica</CardTitle>
           <CardDescription>
-            Upload da planilha larga previsto × realizado (colunas P m/aa). Ignora OR (orçamento).
-            Tratada como versão final do mês; lag padrão 1 na v6.
+            Planilha com colunas quantidade &quot;P m/aa&quot; (ignora P×R, OR e meses futuros).
           </CardDescription>
         </CardHeader>
         <CardContent>
