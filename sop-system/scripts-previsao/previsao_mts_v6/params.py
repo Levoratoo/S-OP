@@ -15,7 +15,8 @@ class ParametrosPrevisaoV6:
     ratio_modelo_min: float = 0.3
     ratio_modelo_max: float = 3.0
     # Previsão oficial histórica (versão final do mês; lag parametrizável)
-    lag_previsao_oficial: int = 1
+    lag_previsao_oficial: int = 0
+    peso_vies_selecao: float = 0.15
     # Backtest rolling
     backtest_meses_min: int = 6
     backtest_meses_max: int = 12
