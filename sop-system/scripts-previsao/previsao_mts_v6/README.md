@@ -5,8 +5,9 @@ Motor estatístico mensal por SKU para o S&OP Printbag. A v5.2 permanece o padr�
 ## Premissas
 
 - Universo: todos os SKUs com `Projetar=true` (MTS e MTO) presentes na base de vendas do ETL.
-- De-Para: cadeias e N:1 consolidados antes do cálculo; **ciclo no De-Para bloqueia o SKU** (flag `DEPARA_ERRO`).
-- Histórico importado de previsto vs realizado é tratado como **versão final do mês**; o lag padrão é 1 (parametrizável).
+- De-Para: cadeias e N:1 consolidados; **ciclo isola só os SKUs do ciclo** (`DEPARA_ERRO`), sem derrubar o mapa inteiro.
+- Histórico de previsto oficial: **versão final do mês**, lag padrão **0** (parametrizável). Meses sem oficial não entram na acurácia.
+- Pipeline por SKU: modelo → sazonalidade (se plano) → correção de viés do **modelo** (backtest) → **travas** (última etapa).
 - Colunas `OR m/xx` da planilha oficial: ignoradas no importador.
 - **Previsão contratual**: ponto de extensão (`qtd_contratual` / blend) documentado, sem implementação nesta versão.
 - Primeiro mês projetado: mês seguinte ao último mês completo de faturamento.
