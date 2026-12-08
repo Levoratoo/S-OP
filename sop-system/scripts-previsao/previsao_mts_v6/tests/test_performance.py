@@ -35,4 +35,4 @@ def test_benchmark_344_skus_83_meses():
         t0 = time.perf_counter()
         executar(str(xlsx), str(out), params)
         elapsed = time.perf_counter() - t0
-    assert elapsed < 600.0, f"benchmark excedeu 10 min: {elapsed:.1f}s"
+    assert elapsed < 540.0, f"benchmark excedeu 9 min (aceite 10 min / meta 5 min / 1 CPU): {elapsed:.1f}s"

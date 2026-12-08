@@ -50,9 +50,19 @@ def test_fixture_totais_por_regra():
     assert totais["rampa"] <= totais["nivel_recente"] + 1e-6
 
 
+def test_cap_1_5x_com_pouco_historico():
+    vals = np.array([0.0, 0.0, 100.0, 100.0, 100.0, 100.0])
+    prep = _prep_novo(vals)
+    p = ParametrosPrevisaoV6(regra_item_novo="repete_realizado", meses_min_nivel_novo=3)
+    total = total_12m_item_novo(prep, 200.0, 12, p)
+    assert total <= 1.5 * float(np.sum(vals)) + 1e-6
+
+
 def test_total_12m_muda_para_nivel_recente_apos_3_meses_venda():
     vals = np.array([10.0, 20.0, 30.0, 40.0, 50.0])
     prep = _prep_novo(vals)
     p = ParametrosPrevisaoV6(regra_item_novo="repete_realizado", meses_min_nivel_novo=3)
     nivel = 30.0
-    assert total_12m_item_novo(prep, nivel, 12, p) == 12 * nivel
+    bruto = float(np.sum(vals))
+    total = total_12m_item_novo(prep, nivel, 12, p)
+    assert total == min(12 * nivel, 1.5 * bruto)

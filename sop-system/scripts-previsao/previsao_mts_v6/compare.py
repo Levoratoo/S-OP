@@ -47,8 +47,8 @@ def extrair_v52_visao(path: str) -> pd.DataFrame:
 
 def main() -> int:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--v6-json", required=True)
-    parser.add_argument("--v52-xlsx", required=True)
+    parser.add_argument("--v6-json", default=None)
+    parser.add_argument("--v52-xlsx", default=None)
     parser.add_argument("--vendas-csv", default=None)
     parser.add_argument("--depara-csv", default=None)
     parser.add_argument("--cadastro-csv", default=None)
@@ -62,6 +62,10 @@ def main() -> int:
     parser.add_argument("--vendas-xlsx", default=None, help="Base vendas xlsx (holdout)")
     parser.add_argument("--de-para", default=None, help="CSV de-para (holdout)")
     args = parser.parse_args()
+
+    if not args.holdout:
+        if not args.v6_json or not args.v52_xlsx:
+            parser.error("Fora do modo --holdout, informe --v6-json e --v52-xlsx.")
 
     if args.holdout:
         from previsao_mts_v6.holdout import avaliar_holdout

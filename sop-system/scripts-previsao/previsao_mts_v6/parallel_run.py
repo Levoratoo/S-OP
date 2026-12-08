@@ -8,6 +8,7 @@ from typing import Any, Dict, List, Mapping, Optional, Tuple
 
 import numpy as np
 
+from .blas_env import pin_blas_threads
 from .modelos import lista_modelos
 from .params import ParametrosPrevisaoV6
 from .pipeline import processar_sku
@@ -31,6 +32,7 @@ def _worker_sku(
         oficial_map,
         analogo,
     ) = payload
+    pin_blas_threads(1)
     params = ParametrosPrevisaoV6.from_dict(params_dict)
     modelos = lista_modelos(params)
     indices_marca = {k: np.asarray(v, dtype=float) for k, v in im_plain.items()}

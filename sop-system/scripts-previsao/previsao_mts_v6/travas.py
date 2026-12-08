@@ -6,9 +6,8 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from .ajustes import nivel_mensal_novo_ponderado
+from .ajustes import nivel_mensal_novo_ponderado, total_12m_item_novo
 from .params import ParametrosPrevisaoV6
-from .ajustes import total_12m_item_novo
 from .preparo import CicloVida, SerieSkuPreparada, idade_meses_desde_primeira_venda
 
 
@@ -52,10 +51,37 @@ def trava_saida_modelo(
     return True, ""
 
 
+def _limitar_trava_bruto(
+    out: np.ndarray,
+    flags: list[str],
+    original: np.ndarray,
+    total: float,
+    bruto: float,
+    params: ParametrosPrevisaoV6,
+    motivo_prefix: str,
+) -> tuple[np.ndarray, list[str], str]:
+    if bruto <= 0 or total <= 0:
+        return out, flags, ""
+    ratio_b = total / bruto
+    if ratio_b <= params.ratio_total_max + 1e-9:
+        return out, flags, ""
+    if params.trava_item_curto != "limitar":
+        return out, flags, ""
+    alvo = bruto * params.ratio_total_max
+    fator = alvo / total
+    flags = list(flags)
+    if "LIMITADO" not in flags:
+        flags.append("LIMITADO")
+    out = out * fator
+    return out, flags, f"{motivo_prefix}_bruto_{ratio_b:.3f}"
+
+
 def aplicar_travas_pos_selecao(
     prev: np.ndarray,
     hist12_real: float,
     params: ParametrosPrevisaoV6,
+    *,
+    prep: SerieSkuPreparada | None = None,
 ) -> ResultadoTrava:
     flags: list[str] = []
     out = np.array(prev[:12], dtype=float)
@@ -86,12 +112,40 @@ def aplicar_travas_pos_selecao(
         alvo = hist12_real * params.ratio_total_max
         fator = alvo / total
         out = out * fator
+        total = float(np.sum(out))
+        motivo = f"total_12m_ratio_{ratio:.3f}"
+        if prep is not None:
+            orig = prep.valores_originais
+            idade = idade_meses_desde_primeira_venda(orig)
+            bruto = float(np.sum(orig))
+            if idade < 12 and bruto > 0:
+                out, flags, mot_b = _limitar_trava_bruto(
+                    out, flags, original, total, bruto, params, "trava_item_curto"
+                )
+                if mot_b:
+                    motivo = mot_b
         return ResultadoTrava(
             previsao=out,
             flags=flags,
             valor_original=original,
-            motivo=f"total_12m_ratio_{ratio:.3f}",
+            motivo=motivo,
         )
+
+    if prep is not None:
+        orig = prep.valores_originais
+        idade = idade_meses_desde_primeira_venda(orig)
+        bruto = float(np.sum(orig))
+        if idade < 12 and bruto > 0:
+            out2, flags2, motivo_b = _limitar_trava_bruto(
+                out, flags, original, total, bruto, params, "trava_item_curto"
+            )
+            if motivo_b:
+                return ResultadoTrava(
+                    previsao=out2,
+                    flags=flags2,
+                    valor_original=original,
+                    motivo=motivo_b,
+                )
 
     return ResultadoTrava(previsao=out, flags=flags, valor_original=None, motivo="")
 

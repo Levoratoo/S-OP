@@ -19,7 +19,7 @@ Motor estatístico mensal por SKU para o S&OP Printbag. A v5.2 permanece o padr�
 | `preparo.py` | Série por SKU, outliers IQR, ciclo de vida, Syntetos-Boylan, ABC |
 | `modelos.py` | Benchmarks, intermitentes, Theta, HW, SARIMA; LightGBM opcional desligado |
 | `backtest.py` | Rolling origin, seleção mensal; ≥24m: NÍVEL (total 12M) + FORMA (curva) |
-| `nivel_forma.py` | Backtest de total 12M (origens móveis), shrinkage e escala da curva |
+| `nivel_forma.py` | Nível padrão naive/média12M; desafiantes só com margem (`margem_nivel`) e ≥2/3 dos cortes |
 | `travas.py` | Descarte 0,3×–3× e cap total 0,5×–2× do hist 12M |
 | `ajustes.py` | Oficial, viés, itens novos, P10–P90 |
 | `saida.py` | Excel ≤3 abas + JSON para o banco |
@@ -72,7 +72,7 @@ Também: média 12M, oficial (quando houver) e `wmape_total12_*_media_simples` (
 | `nivel_recente` | Nível ponderado × 12 + sazonalidade da marca |
 | `rampa` | Nível × 12 × min(1, idade/`meses_rampa_novo`) |
 
-Todos recebem flag `REVISAR_CONSENSO`. Ajustável em `/admin/parametros-previsao`.
+Todos recebem flag `REVISAR_CONSENSO`. Com &lt; 6 meses desde a 1ª venda, total limitado a `ratio_max_total_novo_vs_realizado`× realizado (padrão 1,5×). Ajustável em `/admin/parametros-previsao`.
 
 ## Parâmetros
 

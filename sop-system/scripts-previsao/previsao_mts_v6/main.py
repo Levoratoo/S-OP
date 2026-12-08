@@ -20,6 +20,7 @@ _ROOT = Path(__file__).resolve().parents[1]
 if str(_ROOT) not in sys.path:
     sys.path.insert(0, str(_ROOT))
 
+from previsao_mts_v6.blas_env import pin_blas_threads  # noqa: E402
 from previsao_mts_v6.de_para import MapaDeParaV6, construir_mapa_v6  # noqa: E402
 from previsao_mts_v6.modelos import lista_modelos  # noqa: E402
 from previsao_mts_v6.params import ParametrosPrevisaoV6  # noqa: E402
@@ -113,6 +114,7 @@ def executar(
     data_referencia: Optional[date] = None,
     analogos: Optional[Dict[str, float]] = None,
 ) -> PacoteSaidaV6:
+    pin_blas_threads(1)
     t0 = time.perf_counter()
     df = carregar_vendas_xlsx(arquivo_vendas)
     mapa_v6 = construir_mapa_v6(de_para_pares or [])
@@ -179,6 +181,7 @@ def executar(
 
 
 def main() -> int:
+    pin_blas_threads(1)
     configurar_log()
     parser = argparse.ArgumentParser(description="Previsão de demanda MTS v6")
     parser.add_argument("--arquivo", required=True, help="Base de vendas xlsx")

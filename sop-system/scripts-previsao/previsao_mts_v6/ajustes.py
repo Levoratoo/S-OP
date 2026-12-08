@@ -30,6 +30,22 @@ def nivel_mensal_novo_ponderado(serie: np.ndarray, params: ParametrosPrevisaoV6)
     return w * media_recente + (1.0 - w) * media_geral
 
 
+def _cap_total_novo_curto(
+    prep: SerieSkuPreparada,
+    total: float,
+    realizado: float,
+    params: ParametrosPrevisaoV6,
+) -> float:
+    """Com pouco histórico, teto conservador vs realizado parcial (ex.: holdout)."""
+    idade = idade_meses_desde_primeira_venda(prep.valores_originais)
+    if idade >= params.meses_liberar_cap_novo:
+        return total
+    if realizado <= 0:
+        return total
+    teto = realizado * float(params.ratio_max_total_novo_vs_realizado)
+    return min(total, max(realizado, teto))
+
+
 def total_12m_item_novo(
     prep: SerieSkuPreparada,
     nivel_mensal: float,
@@ -51,14 +67,17 @@ def total_12m_item_novo(
     if regra == "repete_realizado":
         if meses_cv < params.meses_min_nivel_novo:
             return max(0.0, realizado)
-        return max(0.0, nivel_mensal * horizonte)
+        total = max(0.0, nivel_mensal * horizonte)
+        return _cap_total_novo_curto(prep, total, realizado, params)
 
     if regra == "rampa":
         idade = idade_meses_desde_primeira_venda(orig)
         fator = min(1.0, idade / max(1, params.meses_rampa_novo))
-        return max(0.0, nivel_mensal * horizonte * fator)
+        total = max(0.0, nivel_mensal * horizonte * fator)
+        return _cap_total_novo_curto(prep, total, realizado, params)
 
-    return max(0.0, nivel_mensal * horizonte)
+    total = max(0.0, nivel_mensal * horizonte)
+    return _cap_total_novo_curto(prep, total, realizado, params)
 
 
 def previsao_novos(

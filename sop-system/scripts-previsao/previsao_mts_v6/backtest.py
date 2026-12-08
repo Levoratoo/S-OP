@@ -12,7 +12,7 @@ from .metricas import vies, wmape
 from .modelo_ctx import ModelFitContext, reset_model_fit_context, set_model_fit_context
 from .modelos import MODELOS_TENDENCIA, ModeloInfo, modelos_para_padrao, prever_por_modelo, selecionar_ordem_sarima
 from .params import ParametrosPrevisaoV6
-from .nivel_forma import nomes_candidatos_nivel, selecionar_nivel_e_forma
+from .nivel_forma import NivelBacktestCache, nomes_candidatos_nivel, selecionar_nivel_e_forma
 from .preparo import PadraoDemanda, SerieSkuPreparada, winsorizar_iqr
 
 
@@ -305,6 +305,7 @@ def selecionar_modelo_sku(
             for m in candidatos:
                 if m.nome in nomes_candidatos_nivel():
                     nivel_cands.append((m.nome, _fn(m)))
+            cache_nivel = NivelBacktestCache(real, params, params.meses_min_nivel_total)
             modelo_nf, prev_nf = selecionar_nivel_e_forma(
                 treino_win,
                 real,
@@ -314,8 +315,10 @@ def selecionar_modelo_sku(
                 nivel_cands,
                 fn_ensemble if ok_e and w_e is not None else None,
                 fn_media,
+                fn_naive,
                 escolhido_w,
                 params,
+                cache=cache_nivel,
             )
             return SelecaoSku(
                 modelo=modelo_nf,

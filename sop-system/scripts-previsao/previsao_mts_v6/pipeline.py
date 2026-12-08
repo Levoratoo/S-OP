@@ -156,7 +156,7 @@ def processar_sku(
     corr = correcao_vies_modelo_backtest(erros_backtest, vies_bt, params)
     prev = aplicar_correcao_vies_vetor(prev, corr)
 
-    trava = aplicar_travas_pos_selecao(prev, hist_trava, params)
+    trava = aplicar_travas_pos_selecao(prev, hist_trava, params, prep=prep)
     prev_final = trava.previsao
     flags_trava = trava.flags
 
