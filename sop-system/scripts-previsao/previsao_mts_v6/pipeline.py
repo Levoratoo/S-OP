@@ -16,6 +16,7 @@ from .ajustes import (
     tratar_inativo,
 )
 from .backtest import SelecaoSku, selecionar_modelo_sku
+from .nivel_forma import escalar_curva_para_total
 from .modelos import ModeloInfo
 from .params import ParametrosPrevisaoV6
 from .preparo import CicloVida, SerieSkuPreparada, parse_mes_rotulo, rotulo_mes_pt
@@ -84,6 +85,8 @@ def processar_sku(
 
     sem_base = False
     erros_backtest: List[float] = []
+    motivo_extra = ""
+    total_nivel: float | None = None
 
     if prep.de_para_bloqueado:
         linha = LinhaResumoSku(
@@ -115,7 +118,7 @@ def processar_sku(
         flags_extra = list(flags_base)
     elif prep.ciclo_vida == CicloVida.NOVO:
         idx = indices_para_sku(prep, indices_marca, indices_carteira)
-        prev, fnovo = previsao_novos(
+        prev, fnovo, motivo_extra = previsao_novos(
             prep, idx, mes_inicio_cal, 12, analogo_nivel, params=params
         )
         modelo_nome = "item_novo"
@@ -129,6 +132,8 @@ def processar_sku(
         )
         prev = sel.previsao
         modelo_nome = sel.modelo
+        if modelo_nome.startswith("nivel:"):
+            total_nivel = float(np.sum(prev[:12]))
         wmape_bt = sel.wmape
         vies_bt = sel.vies
         sem_base = sel.sem_base_teste
@@ -153,8 +158,12 @@ def processar_sku(
     idx_sku = indices_para_sku(prep, indices_marca, indices_carteira)
     prev = aplicar_sazonalidade_se_plana(prev, idx_sku, mes_inicio_cal)
 
-    corr = correcao_vies_modelo_backtest(erros_backtest, vies_bt, params)
-    prev = aplicar_correcao_vies_vetor(prev, corr)
+    if total_nivel is None:
+        corr = correcao_vies_modelo_backtest(erros_backtest, vies_bt, params)
+        prev = aplicar_correcao_vies_vetor(prev, corr)
+    else:
+        # Forma só redistribui; viés não altera o total já escolhido.
+        prev = escalar_curva_para_total(prev, total_nivel)
 
     trava = aplicar_travas_pos_selecao(prev, hist_trava, params, prep=prep)
     prev_final = trava.previsao
@@ -189,7 +198,7 @@ def processar_sku(
         vies=vies_bt,
         confianca=conf,
         flags=merge_flags(flags_extra, flags_trava, flags_of),
-        motivo=trava.motivo or ("sem_base" if sem_base else ""),
+        motivo="; ".join(m for m in (motivo_extra, trava.motivo, "sem_base" if sem_base else "") if m),
         fva=fva,
     )
     return prev_final, p10, p90, linha, diagnostico, []

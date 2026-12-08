@@ -30,43 +30,31 @@ def parse_holdout_mes(texto: str) -> str:
     return texto.strip()
 
 
-def _truncar_prep(prep: SerieSkuPreparada, ate_rotulo: str) -> Tuple[Optional[SerieSkuPreparada], np.ndarray, List[str]]:
-    rotulos = list(prep.meses_rotulo)
-    if ate_rotulo not in rotulos:
-        return None, np.zeros(0), []
-    idx = rotulos.index(ate_rotulo)
-    if idx + 12 >= len(rotulos):
-        return None, np.zeros(0), []
-    actual = prep.valores_originais[idx + 1 : idx + 13].astype(float)
-    fut_rot = rotulos[idx + 1 : idx + 13]
-    rot_t = tuple(rotulos[: idx + 1])
-    orig_t = prep.valores_originais[: idx + 1].copy()
-    win_t = prep.valores[: idx + 1].copy()
-    hist = float(np.sum(orig_t[-12:]))
-    trunc = SerieSkuPreparada(
-        sku=prep.sku,
-        codificacao=prep.codificacao,
-        marca=prep.marca,
-        meses_rotulo=rot_t,
-        valores=win_t,
-        valores_originais=orig_t,
-        flags=list(prep.flags),
-        ciclo_vida=prep.ciclo_vida,
-        padrao_sb=prep.padrao_sb,
-        classe_abc=prep.classe_abc,
-        adi=prep.adi,
-        cv2=prep.cv2,
-        hist_12m=hist,
-        hist_12m_real=hist,
-        meses_com_venda=int(np.sum(orig_t > 0)),
-        de_para_bloqueado=prep.de_para_bloqueado,
-    )
-    return trunc, actual, fut_rot
+def fatiar_agregado_no_corte(
+    agreg: Dict[str, Dict[str, float]],
+    fim_rotulo: str,
+) -> Tuple[Dict[str, Dict[str, float]], Dict[str, Dict[str, float]]]:
+    """Separa meses até o corte (treino) dos meses posteriores (realizado do teste)."""
+    limite = parse_mes_rotulo(fim_rotulo)
+    treino: Dict[str, Dict[str, float]] = {}
+    futuro: Dict[str, Dict[str, float]] = {}
+    for cod, meses in agreg.items():
+        tr: Dict[str, float] = {}
+        fu: Dict[str, float] = {}
+        for mes, val in meses.items():
+            if parse_mes_rotulo(mes) <= limite:
+                tr[mes] = val
+            else:
+                fu[mes] = val
+        if tr:
+            treino[cod] = tr
+        futuro[cod] = fu
+    return treino, futuro
 
 
 def _naive_sazonal_prev(prep: SerieSkuPreparada, modelos, horizonte: int = 12) -> np.ndarray:
     naive = next((m for m in modelos if m.nome == "naive_sazonal"), modelos[0])
-    return prever_por_modelo(prep.valores, naive, horizonte)
+    return prever_por_modelo(prep.valores_originais, naive, horizonte)
 
 
 def _media_12m_prev(prep: SerieSkuPreparada, horizonte: int = 12) -> np.ndarray:
@@ -89,12 +77,22 @@ def avaliar_holdout(
     mapa_v6 = construir_mapa_v6(de_para_pares or [])
     erros: Dict[str, str] = {}
     agreg = agregar_por_codigo_vigente(df, mapa_v6, erros_de_para=erros)
-    series, _ = preparar_series(agreg, params, erros)
+    return avaliar_holdout_agregado(agreg, fim, params, erros, oficial_all or {})
 
-    _, mes0, _ = mes_inicio_previsao(fim)
+
+def avaliar_holdout_agregado(
+    agreg: Dict[str, Dict[str, float]],
+    fim: str,
+    params: ParametrosPrevisaoV6,
+    erros: Dict[str, str],
+    oficial_all: Dict[str, Dict[str, float]],
+) -> Dict[str, object]:
+    """Prepara e prevê só com dados até `fim`. O realizado dos 12 meses seguintes não entra no treino."""
+    treino, futuro = fatiar_agregado_no_corte(agreg, fim)
+    series, _ = preparar_series(treino, params, erros)
+    _, mes0, futuros = mes_inicio_previsao(fim)
     modelos = lista_modelos(params)
     indices_marca, indices_carteira = construir_contexto_sazonalidade(series)
-    oficial_all = oficial_all or {}
 
     reals_m: List[float] = []
     p_v6_m: List[float] = []
@@ -111,16 +109,18 @@ def avaliar_holdout(
     n_skus = 0
 
     for prep in series:
-        trunc, actual, fut_rot = _truncar_prep(prep, fim)
-        if trunc is None:
+        if not prep.meses_rotulo or prep.meses_rotulo[-1] != fim:
             continue
         n_skus += 1
+        fut_map = futuro.get(prep.codificacao, {})
+        actual = np.array([float(fut_map.get(r, 0.0)) for r in futuros], dtype=float)
+        fut_rot = futuros
         oficial_map = oficial_all.get(prep.codificacao, oficial_all.get(prep.sku, {}))
         prev_v6, _, _, _, _, _ = processar_sku(
-            trunc, modelos, params, indices_marca, indices_carteira, mes0, oficial_map, None
+            prep, modelos, params, indices_marca, indices_carteira, mes0, oficial_map, None
         )
-        prev_n = _naive_sazonal_prev(trunc, modelos)
-        prev_m = _media_12m_prev(trunc)
+        prev_n = _naive_sazonal_prev(prep, modelos)
+        prev_m = _media_12m_prev(prep)
 
         for i in range(12):
             reals_m.append(float(actual[i]))

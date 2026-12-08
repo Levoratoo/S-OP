@@ -26,7 +26,7 @@ def test_repete_realizado_colcci_like():
     vals = np.array([0.0, 0.0, 34500.0])
     prep = _prep_novo(vals)
     p = ParametrosPrevisaoV6(regra_item_novo="repete_realizado", meses_min_nivel_novo=3)
-    prev, flags = previsao_novos(prep, indices_uniformes(), 1, 12, params=p)
+    prev, flags, _motivo = previsao_novos(prep, indices_uniformes(), 1, 12, params=p)
     assert abs(float(np.sum(prev)) - 34500.0) < 1.0
     assert "REVISAR_CONSENSO" in flags
 
@@ -44,10 +44,24 @@ def test_fixture_totais_por_regra():
         for vals in skus:
             prep = _prep_novo(vals)
             p = ParametrosPrevisaoV6(regra_item_novo=regra, meses_min_nivel_novo=3, meses_rampa_novo=6)
-            prev, _ = previsao_novos(prep, indices_uniformes(), 1, 12, params=p)
+            prev, _, _ = previsao_novos(prep, indices_uniformes(), 1, 12, params=p)
             totais[regra] += float(np.sum(prev))
     assert totais["repete_realizado"] < totais["nivel_recente"]
     assert totais["rampa"] <= totais["nivel_recente"] + 1e-6
+
+
+def test_teto_grava_flag_e_motivo():
+    from previsao_mts_v6.ajustes import MOTIVO_TETO_ITEM_NOVO
+
+    vals = np.array([0.0, 100.0, 100.0, 100.0, 100.0])
+    prep = _prep_novo(vals)
+    p = ParametrosPrevisaoV6(regra_item_novo="nivel_recente", meses_min_nivel_novo=3)
+    prev, flags, motivo = previsao_novos(
+        prep, indices_uniformes(), 1, 12, analogo_nivel_mensal=500.0, params=p
+    )
+    assert motivo == MOTIVO_TETO_ITEM_NOVO
+    assert "TETO_ITEM_NOVO" in flags
+    assert abs(float(np.sum(prev)) - 1.5 * float(np.sum(vals))) < 1e-6
 
 
 def test_cap_1_5x_com_pouco_historico():

@@ -61,8 +61,11 @@ python -m previsao_mts_v6.compare \
 ```
 
 Métricas (aceite): WMAPE mensal, viés, WMAPE do **total 12M portfolio**  
-`Σ_sku |Σ12 prev − Σ12 real| / Σ_sku Σ12 real` (naive = **sazonal**).  
+`Σ_sku |Σ12 prev − Σ12 real| / Σ_sku Σ12 real` (naive = **sazonal sobre a série crua**).  
+O holdout corta a base no mês de treino **antes** de winsor, classes e sazonalidade.  
 Também: média 12M, oficial (quando houver) e `wmape_total12_*_media_simples` (legado).
+
+Nível naive sazonal ou média 12M usa a série crua. Depois de fixado, a forma só redistribui esse total (a correção de viés não o altera).
 
 ### Itens novos (`regra_item_novo`, padrão `repete_realizado`)
 

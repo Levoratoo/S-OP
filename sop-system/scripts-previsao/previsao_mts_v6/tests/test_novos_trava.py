@@ -23,7 +23,7 @@ def test_novo_rampa_estavel_nao_bate_2x():
     )
     params = ParametrosPrevisaoV6(regra_item_novo="nivel_recente")
     base = hist_base_trava(prep, params)
-    prev, _ = previsao_novos(prep, indices_uniformes(), 1, 12, params=params)
+    prev, _, _ = previsao_novos(prep, indices_uniformes(), 1, 12, params=params)
     tr = aplicar_travas_pos_selecao(prev, base, params)
     ratio = float(np.sum(tr.previsao)) / base if base > 0 else 0
     assert ratio < 1.99 + 1e-6 or "LIMITADO" not in tr.flags

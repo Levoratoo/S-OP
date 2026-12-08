@@ -11,6 +11,7 @@ from .params import ParametrosPrevisaoV6
 from .preparo import winsorizar_iqr
 
 ForecastFn = Callable[[np.ndarray, int], np.ndarray]
+NIVEIS_SERIE_CRUA = frozenset({"naive_sazonal", "media_12m"})
 
 
 def escalar_curva_para_total(curva: np.ndarray, total: float) -> np.ndarray:
@@ -62,7 +63,8 @@ class NivelBacktestCache:
             return None
         key = (nome, corte)
         if key not in self._pred_soma:
-            pred = fn(self.treinos[corte], 12)
+            serie = self.serie_real[:corte] if nome in NIVEIS_SERIE_CRUA else self.treinos[corte]
+            pred = fn(serie, 12)
             self._pred_soma[key] = float(np.sum(pred[:12]))
         return self._pred_soma[key]
 
@@ -220,7 +222,8 @@ def selecionar_nivel_e_forma(
             nivel_nome = nome_ch
             nivel_fn = fn_ch
 
-    prev_nivel = nivel_fn(treino_win, 12)
+    serie_nivel = bt.serie_real if nivel_nome in NIVEIS_SERIE_CRUA else treino_win
+    prev_nivel = nivel_fn(serie_nivel, 12)
     total = float(np.sum(prev_nivel[:12]))
     curva = escalar_curva_para_total(forma_curva, total)
     modelo = f"nivel:{nivel_nome}+forma:{forma_nome}"

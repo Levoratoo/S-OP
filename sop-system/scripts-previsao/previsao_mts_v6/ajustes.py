@@ -30,20 +30,23 @@ def nivel_mensal_novo_ponderado(serie: np.ndarray, params: ParametrosPrevisaoV6)
     return w * media_recente + (1.0 - w) * media_geral
 
 
+MOTIVO_TETO_ITEM_NOVO = "teto item novo 1,5× realizado parcial"
+
+
 def _cap_total_novo_curto(
     prep: SerieSkuPreparada,
     total: float,
     realizado: float,
     params: ParametrosPrevisaoV6,
-) -> float:
+) -> tuple[float, bool]:
     """Com pouco histórico, teto conservador vs realizado parcial (ex.: holdout)."""
     idade = idade_meses_desde_primeira_venda(prep.valores_originais)
-    if idade >= params.meses_liberar_cap_novo:
-        return total
-    if realizado <= 0:
-        return total
+    if idade >= params.meses_liberar_cap_novo or realizado <= 0:
+        return total, False
     teto = realizado * float(params.ratio_max_total_novo_vs_realizado)
-    return min(total, max(realizado, teto))
+    if total > teto + 1e-9:
+        return teto, True
+    return total, False
 
 
 def total_12m_item_novo(
@@ -51,6 +54,7 @@ def total_12m_item_novo(
     nivel_mensal: float,
     horizonte: int,
     params: ParametrosPrevisaoV6,
+    motivo_out: List[str] | None = None,
 ) -> float:
     """
     Total 12M para SKU novo conforme `regra_item_novo`:
@@ -68,16 +72,29 @@ def total_12m_item_novo(
         if meses_cv < params.meses_min_nivel_novo:
             return max(0.0, realizado)
         total = max(0.0, nivel_mensal * horizonte)
-        return _cap_total_novo_curto(prep, total, realizado, params)
+        return _aplicar_cap_novo(prep, total, realizado, params, motivo_out)
 
     if regra == "rampa":
         idade = idade_meses_desde_primeira_venda(orig)
         fator = min(1.0, idade / max(1, params.meses_rampa_novo))
         total = max(0.0, nivel_mensal * horizonte * fator)
-        return _cap_total_novo_curto(prep, total, realizado, params)
+        return _aplicar_cap_novo(prep, total, realizado, params, motivo_out)
 
     total = max(0.0, nivel_mensal * horizonte)
-    return _cap_total_novo_curto(prep, total, realizado, params)
+    return _aplicar_cap_novo(prep, total, realizado, params, motivo_out)
+
+
+def _aplicar_cap_novo(
+    prep: SerieSkuPreparada,
+    total: float,
+    realizado: float,
+    params: ParametrosPrevisaoV6,
+    motivo_out: List[str] | None,
+) -> float:
+    valor, aplicou = _cap_total_novo_curto(prep, total, realizado, params)
+    if aplicou and motivo_out is not None:
+        motivo_out.append(MOTIVO_TETO_ITEM_NOVO)
+    return valor
 
 
 def previsao_novos(
@@ -87,16 +104,19 @@ def previsao_novos(
     horizonte: int,
     analogo_nivel_mensal: float | None = None,
     params: ParametrosPrevisaoV6 | None = None,
-) -> Tuple[np.ndarray, List[str]]:
+) -> Tuple[np.ndarray, List[str], str]:
     """Distribui o total 12M pela sazonalidade da marca (índices)."""
     flags = ["REVISAR_CONSENSO", "ITEM_NOVO"]
     p = params or ParametrosPrevisaoV6()
     nivel = analogo_nivel_mensal
     if nivel is None:
         nivel = nivel_mensal_novo_ponderado(prep.valores_originais, p)
-    total = total_12m_item_novo(prep, nivel, horizonte, p)
+    motivos: List[str] = []
+    total = total_12m_item_novo(prep, nivel, horizonte, p, motivo_out=motivos)
+    if motivos:
+        flags.append("TETO_ITEM_NOVO")
     out = distribuir_total_com_indices(total, indices, mes_inicio_calendario, horizonte)
-    return out, flags
+    return out, flags, (motivos[0] if motivos else "")
 
 
 def acuracia_oficial(
