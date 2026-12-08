@@ -37,7 +37,7 @@ class ParametrosPrevisaoV6:
     margem_nivel: float = 0.10
     nivel_min_cortes_backtest: int = 6
     nivel_frac_cortes_vencer: float = 2.0 / 3.0
-    nivel_max_cortes_backtest: int = 6
+    nivel_max_cortes_backtest: int = 18
     meses_liberar_cap_novo: int = 6
     ratio_max_total_novo_vs_realizado: float = 1.5
     trava_item_curto: str = "limitar"

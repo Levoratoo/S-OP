@@ -176,10 +176,9 @@ Seasonal4 = Tuple[int, int, int, int]
 
 _SARIMA_GRID: List[Tuple[Order3, Seasonal4]] = [
     ((0, 1, 1), (0, 0, 0, 0)),
-    ((1, 0, 1), (0, 0, 0, 0)),
     ((0, 1, 1), (0, 1, 1, 12)),
-    ((1, 0, 1), (0, 1, 1, 12)),
 ]
+_SARIMA_MAXITER = 12
 
 
 def selecionar_ordem_sarima(
@@ -207,7 +206,7 @@ def selecionar_ordem_sarima(
                 enforce_stationarity=False,
                 enforce_invertibility=False,
             )
-            res = mod.fit(disp=False)
+            res = mod.fit(disp=False, maxiter=_SARIMA_MAXITER)
             if res.aic < best_aic:
                 best_aic = res.aic
                 best = (order, sorder)
@@ -240,7 +239,7 @@ def forecast_sarima_auto(
             enforce_stationarity=False,
             enforce_invertibility=False,
         )
-        res = mod.fit(disp=False)
+        res = mod.fit(disp=False, maxiter=_SARIMA_MAXITER)
         return _garantir_finito(res.forecast(h))
     except Exception:
         return forecast_media_12m_corridos(serie, h)

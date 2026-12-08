@@ -177,6 +177,41 @@ def selecionar_modelo_sku(
 
             fn = _make_fn(m)
             prev12 = prever_por_modelo(treino_win, m, 12)
+            if m.nome == "sarima" and len(real) >= 24:
+                corte_s = len(real) - 12
+                treino_s = winsorizar_iqr(real[:corte_s], params.winsor_iqr_mult)[0]
+                pred_s = prever_por_modelo(treino_s, m, 12)
+                real_s = real[corte_s:]
+                w_bt = wmape(real_s.tolist(), pred_s.tolist())
+                v_bt = vies(pred_s.tolist(), real_s.tolist())
+                sr = float(np.sum(real_s))
+                w_tot = abs(float(np.sum(pred_s)) - sr) / sr if sr > 0 else None
+                erros = (pred_s - real_s).tolist()
+                diag.append(
+                    ResultadoModeloSku(
+                        nome=m.nome,
+                        wmape=w_bt,
+                        vies=v_bt,
+                        descartado=False,
+                        motivo_descarte="",
+                        previsao_12m=prev12,
+                    )
+                )
+                ok, motivo = filtrar_trava_modelo(treino_win, hist_12m, prev12)
+                if (
+                    ok
+                    and hist_12m > 0
+                    and float(np.sum(prev12)) > params.ratio_tendencia_max * hist_12m
+                ):
+                    ok = False
+                    motivo = "tendencia_estoura_base"
+                if not ok or w_bt is None:
+                    diag[-1].descartado = not ok
+                    diag[-1].motivo_descarte = motivo
+                    continue
+                score = metrica_selecao(w_bt, v_bt, w_tot, params)
+                ranking.append((m.nome, score, prev12, w_bt, v_bt, erros))
+                continue
             ok, motivo = filtrar_trava_modelo(treino_win, hist_12m, prev12)
             if (
                 ok
@@ -217,7 +252,9 @@ def selecionar_modelo_sku(
         ranking.sort(key=lambda x: x[1])
         melhor = ranking[0]
 
-        top3 = ranking[:3]
+        top3 = [x for x in ranking if x[0] not in ("sarima", "holt_winters")][:3]
+        if len(top3) < 2:
+            top3 = ranking[:3]
         pesos_raw = [1.0 / max(x[1], 1e-6) for x in top3]
         soma_p = sum(pesos_raw)
         pesos = {top3[i][0]: pesos_raw[i] / soma_p for i in range(len(top3))}
@@ -306,19 +343,35 @@ def selecionar_modelo_sku(
                 if m.nome in nomes_candidatos_nivel():
                     nivel_cands.append((m.nome, _fn(m)))
             cache_nivel = NivelBacktestCache(real, params, params.meses_min_nivel_total)
+            def fn_ensemble_nivel(s, h, pesos_loc=pesos):
+                acc = np.zeros(h)
+                wsum = 0.0
+                for nome, w in pesos_loc.items():
+                    if nome in ("sarima", "holt_winters"):
+                        continue
+                    mod = next(md for md in candidatos if md.nome == nome)
+                    acc += w * prever_por_modelo(s, mod, h)
+                    wsum += w
+                if wsum <= 0:
+                    return fn_media(s, h)
+                return acc / wsum
+
+            forma_call = _forma_fn()
+            shrink_call = fn_naive if forma_nome in ("sarima", "holt_winters", "ensemble_top3") else forma_call
             modelo_nf, prev_nf = selecionar_nivel_e_forma(
                 treino_win,
                 real,
                 forma_prev,
                 forma_nome,
-                _forma_fn(),
+                forma_call,
                 nivel_cands,
-                fn_ensemble if ok_e and w_e is not None else None,
+                fn_ensemble_nivel if ok_e and w_e is not None else None,
                 fn_media,
                 fn_naive,
                 escolhido_w,
                 params,
                 cache=cache_nivel,
+                shrink_fn=shrink_call,
             )
             return SelecaoSku(
                 modelo=modelo_nf,

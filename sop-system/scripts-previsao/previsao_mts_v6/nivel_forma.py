@@ -30,13 +30,10 @@ def _cortes_mensais(
     max_corte = n - 12
     if max_corte < min_meses_hist:
         return []
-    cortes = list(range(min_meses_hist, max_corte + 1))
-    min_c = params.nivel_min_cortes_backtest
-    max_c = params.nivel_max_cortes_backtest
-    if len(cortes) > max_c >= min_c:
-        idx = np.linspace(0, len(cortes) - 1, max_c, dtype=int)
-        cortes = [cortes[i] for i in sorted(set(int(x) for x in idx))]
-    return cortes
+    # Passo 1 mês na janela recente (evita os ~4 cortes esparsos e correlacionados).
+    n_max = max(params.nivel_min_cortes_backtest, params.nivel_max_cortes_backtest)
+    inicio = max(min_meses_hist, max_corte - n_max + 1)
+    return list(range(inicio, max_corte + 1))
 
 
 @dataclass
@@ -116,34 +113,6 @@ def _corte_minimo_vitorias(n_cortes: int, params: ParametrosPrevisaoV6) -> int:
     return max(1, int(np.ceil(frac * n_cortes)))
 
 
-def _prescreen_desafiante(
-    cache: NivelBacktestCache,
-    nome_ch: str,
-    fn_ch: ForecastFn,
-    err_ba: float,
-    params: ParametrosPrevisaoV6,
-    *,
-    n_cortes: int = 3,
-) -> bool:
-    """Evita ajustes caros quando o desafiante já perde nos últimos cortes."""
-    if not cache.cortes:
-        return False
-    margem = 1.0 - float(params.margem_nivel)
-    cortes = cache.cortes[-n_cortes:]
-    errs: List[float] = []
-    for c in cortes:
-        sr = cache.somas_real12.get(c, 0.0)
-        if sr <= 0:
-            continue
-        pr = cache.soma_predito(nome_ch, fn_ch, c)
-        if pr is None:
-            continue
-        errs.append(abs(pr - sr) / sr)
-    if not errs:
-        return True
-    return float(np.mean(errs)) <= err_ba * margem
-
-
 def _aceita_desafiante(
     cache: NivelBacktestCache,
     nome_ch: str,
@@ -153,13 +122,36 @@ def _aceita_desafiante(
     err_ba: float,
     params: ParametrosPrevisaoV6,
 ) -> Tuple[bool, float | None]:
-    err_ch, _, wins, n = cache.comparar(nome_ch, fn_ch, nome_ba, fn_ba)
-    if err_ch is None or n < params.nivel_min_cortes_backtest:
-        return False, err_ch
+    """Mesma decisão da média em todos os cortes, com parada quando já é impossível vencer."""
     margem = 1.0 - float(params.margem_nivel)
-    if err_ch > err_ba * margem:
+    teto = err_ba * margem
+    errs: List[float] = []
+    wins = 0
+    cortes_ok = [c for c in cache.cortes if cache.somas_real12.get(c, 0.0) > 0]
+    n = len(cortes_ok)
+    precisa = _corte_minimo_vitorias(n, params) if n else 1
+    for i, c in enumerate(cortes_ok):
+        sr = cache.somas_real12[c]
+        pr_ch = cache.soma_predito(nome_ch, fn_ch, c)
+        pr_ba = cache.soma_predito(nome_ba, fn_ba, c)
+        if pr_ch is None or pr_ba is None:
+            continue
+        e_ch = abs(pr_ch - sr) / sr
+        e_ba = abs(pr_ba - sr) / sr
+        errs.append(e_ch)
+        if e_ch < e_ba - 1e-12:
+            wins += 1
+        rest = n - (i + 1)
+        if wins + rest < precisa:
+            return False, float(np.mean(errs))
+        if errs and (sum(errs) + 0.0 * rest) / n > teto + 1e-15:
+            return False, float(np.mean(errs))
+    if len(errs) < params.nivel_min_cortes_backtest:
+        return False, float(np.mean(errs)) if errs else None
+    err_ch = float(np.mean(errs))
+    if err_ch > teto:
         return False, err_ch
-    if wins < _corte_minimo_vitorias(n, params):
+    if wins < precisa:
         return False, err_ch
     return True, err_ch
 
@@ -177,6 +169,7 @@ def selecionar_nivel_e_forma(
     melhor_wmape: float | None,
     params: ParametrosPrevisaoV6,
     cache: NivelBacktestCache | None = None,
+    shrink_fn: Optional[ForecastFn] = None,
 ) -> Tuple[str, np.ndarray]:
     bt = cache or NivelBacktestCache(serie_real, params, params.meses_min_nivel_total)
     if not bt.cortes:
@@ -213,16 +206,14 @@ def selecionar_nivel_e_forma(
 
     a = alpha_shrinkage(melhor_wmape)
 
+    base_shrink = shrink_fn or forma_fn
+
     def shrink(s: np.ndarray, h: int) -> np.ndarray:
-        return a * forma_fn(s, h) + (1.0 - a) * media_fn(s, h)
+        return a * base_shrink(s, h) + (1.0 - a) * media_fn(s, h)
 
     desafiantes.append(("shrinkage_media", shrink))
 
-    caros = frozenset({"ses", "holt", "theta", "ensemble_top3"})
-
     for nome_ch, fn_ch in desafiantes:
-        if nome_ch in caros and not _prescreen_desafiante(bt, nome_ch, fn_ch, err_ba, params):
-            continue
         ok, err_ch = _aceita_desafiante(bt, nome_ch, fn_ch, baseline_nome, baseline_fn, err_ba, params)
         if ok and err_ch is not None and (melhor_err is None or err_ch < melhor_err - 1e-12):
             melhor_err = err_ch
@@ -237,5 +228,4 @@ def selecionar_nivel_e_forma(
 
 
 def nomes_candidatos_nivel() -> frozenset[str]:
-    """Modelos baratos para nível; SES/Holt/Theta ficam só na forma mensal."""
-    return frozenset({"naive_sazonal", "media_12m"})
+    return frozenset({"naive_sazonal", "media_12m", "ses", "holt", "theta"})
