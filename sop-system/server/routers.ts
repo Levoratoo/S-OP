@@ -25,6 +25,13 @@ import {
 } from "./services/faturamento-sql-sync";
 import * as sharepoint from "./sharepoint";
 import * as previsaoPythonService from "./previsaoPython";
+import {
+  getPrevisaoV6ParametrosDefault,
+  importPrevisaoOficialHistFromRows,
+  upsertPrevisaoV6Parametros,
+} from "./services/previsao-v6";
+import XLSX from "xlsx";
+import { mesAlvoAbs, normalizeMesAlvoToIso, parsePrevistoColumnHeader } from "@shared/mes-alvo";
 import { importSystemCadastros } from "./services/system-cadastros-importer";
 import { gerarBasesPrevisaoPython, PrevisaoEtlUserError } from "./services/previsao-etl";
 import { seedDadosMestresOperacionais } from "./services/seed-mestres";
@@ -1786,6 +1793,7 @@ export const appRouter = router({
           .object({
             dataInicio: z.string().optional(),
             dataFim: z.string().optional(),
+            scriptVersion: z.enum(["v5.2-COMPLETO", "v6-MTS"]).optional(),
           })
           .optional()
       )
@@ -1805,12 +1813,20 @@ export const appRouter = router({
           dataFim: input?.dataFim,
         });
         const createdBy = ctx.user?.email || ctx.user?.name || "usuario";
+        const scriptVersion =
+          input?.scriptVersion || previsaoPythonService.PREVISAO_SCRIPT_V52;
+        const paramsV6 =
+          scriptVersion === previsaoPythonService.PREVISAO_SCRIPT_V6
+            ? await getPrevisaoV6ParametrosDefault()
+            : null;
         const job = await previsaoPythonService.createAndQueuePrevisaoJob({
           createdBy,
           origin: "SYSTEM",
+          scriptVersion,
           sourceMetadata: {
             cadastro: sourceSync.fontes,
             previstoOrigem: bases.stats.previstoOrigem,
+            previsaoV6Params: paramsV6,
           },
           vendas: {
             fileName: "1- Base de Dados Vendas.xlsx",
@@ -2077,6 +2093,95 @@ export const appRouter = router({
           filters: input.filters ?? [],
         })
       ),
+
+    v6ParametrosGet: protectedProcedure.query(async () => {
+      const params = await getPrevisaoV6ParametrosDefault();
+      return params ?? {};
+    }),
+
+    v6ParametrosSet: protectedProcedure
+      .input(z.object({ valorJson: z.record(z.string(), z.unknown()) }))
+      .mutation(async ({ input, ctx }) => {
+        if (ctx.user?.role !== "admin") {
+          throw new TRPCError({ code: "FORBIDDEN", message: "Somente administradores." });
+        }
+        await upsertPrevisaoV6Parametros(input.valorJson, ctx.user?.email || ctx.user?.name);
+        return { ok: true };
+      }),
+
+    v6ImportPrevisaoOficial: protectedProcedure
+      .input(
+        z.object({
+          fileName: z.string().min(1),
+          contentBase64: z.string().min(1),
+        })
+      )
+      .mutation(async ({ input, ctx }) => {
+        if (ctx.user?.role !== "admin") {
+          throw new TRPCError({ code: "FORBIDDEN", message: "Somente administradores." });
+        }
+        const buf = Buffer.from(
+          input.contentBase64.replace(/^data:[^;]+;base64,/, ""),
+          "base64"
+        );
+        const wb = XLSX.read(buf, { type: "buffer" });
+        const sheet = wb.Sheets[wb.SheetNames[0]!];
+        const rows = XLSX.utils.sheet_to_json<(string | number)[]>(sheet, {
+          header: 1,
+          defval: "",
+        });
+        const headerIdx = rows.findIndex(r =>
+          r.some(c => String(c).toLowerCase().includes("cod"))
+        );
+        if (headerIdx < 0) {
+          throw new TRPCError({ code: "BAD_REQUEST", message: "Cabeçalho não encontrado." });
+        }
+        const header = rows[headerIdx]!.map(c => String(c));
+        const codCol = header.findIndex(h => /cod/i.test(h));
+        const marcaCol = header.findIndex(h => /^marca$/i.test(h.trim()));
+        const parsed: Array<{ sku: string; marca?: string; mesAlvo: string; qtd: number }> = [];
+        const avisos: string[] = [];
+        const dupSku = new Map<string, number>();
+        const now = new Date();
+        const ultimoFechadoAbs = now.getFullYear() * 12 + (now.getMonth() - 1);
+
+        for (const row of rows.slice(headerIdx + 1)) {
+          const sku = String(row[codCol] ?? "").trim();
+          if (!sku) continue;
+          dupSku.set(sku, (dupSku.get(sku) ?? 0) + 1);
+          const marca = marcaCol >= 0 ? String(row[marcaCol] ?? "").trim() : undefined;
+          for (let c = 0; c < header.length; c++) {
+            const h = String(header[c] ?? "");
+            const iso = parsePrevistoColumnHeader(h);
+            if (!iso) continue;
+            if (mesAlvoAbs(iso) > ultimoFechadoAbs) continue;
+            const qtd = Number(row[c]);
+            if (!Number.isFinite(qtd)) continue;
+            parsed.push({ sku, marca, mesAlvo: iso, qtd });
+          }
+        }
+
+        const dedup = new Map<string, { sku: string; marca?: string; mesAlvo: string; qtd: number }>();
+        for (const row of parsed) {
+          const k = `${row.sku}|${row.marca || ""}|${row.mesAlvo}`;
+          const prev = dedup.get(k);
+          if (prev) {
+            prev.qtd += row.qtd;
+          } else {
+            dedup.set(k, { ...row });
+          }
+        }
+        const merged = Array.from(dedup.values());
+        if (merged.length < parsed.length) {
+          avisos.push(`${parsed.length - merged.length} células duplicadas somadas`);
+        }
+        for (const [sku, n] of dupSku) {
+          if (n > 1) avisos.push(`SKU ${sku} repetido ${n}× na planilha`);
+        }
+
+        await importPrevisaoOficialHistFromRows(merged, "upload_xlsx");
+        return { linhas: merged.length, avisos };
+      }),
   }),
 
   // ==================== NÍVEIS DE ACESSO ====================

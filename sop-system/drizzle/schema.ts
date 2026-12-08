@@ -757,6 +757,74 @@ export type PrevisaoPythonScenarioSnapshot = typeof previsaoPythonScenarioSnapsh
 export type InsertPrevisaoPythonScenarioSnapshot =
   typeof previsaoPythonScenarioSnapshots.$inferInsert;
 
+// ==================== PREVISÃO MTS v6 ====================
+export const previsaoV6Parametros = mysqlTable("previsao_v6_parametros", {
+  id: int("id").autoincrement().primaryKey(),
+  chave: varchar("chave", { length: 80 }).notNull(),
+  valorJson: text("valorJson").notNull(),
+  versao: varchar("versao", { length: 20 }).default("v6").notNull(),
+  updatedBy: varchar("updatedBy", { length: 320 }),
+  createdAt: timestamp("createdAt").defaultNow().notNull(),
+  updatedAt: timestamp("updatedAt").defaultNow().onUpdateNow().notNull(),
+});
+
+export const previsaoOficialHist = mysqlTable("previsao_oficial_hist", {
+  id: int("id").autoincrement().primaryKey(),
+  sku: varchar("sku", { length: 80 }).notNull(),
+  marca: varchar("marca", { length: 100 }),
+  mesAlvo: varchar("mesAlvo", { length: 20 }).notNull(),
+  qtdPrevista: decimal("qtdPrevista", { precision: 18, scale: 4 }).notNull(),
+  lag: int("lag").default(1).notNull(),
+  fonte: varchar("fonte", { length: 80 }),
+  importedAt: timestamp("importedAt").defaultNow().notNull(),
+});
+
+export const previsaoV6Mensal = mysqlTable("previsao_v6_mensal", {
+  id: int("id").autoincrement().primaryKey(),
+  jobId: int("jobId").notNull(),
+  sku: varchar("sku", { length: 80 }).notNull(),
+  marca: varchar("marca", { length: 100 }),
+  mes: varchar("mes", { length: 20 }).notNull(),
+  qtdPrevista: decimal("qtdPrevista", { precision: 18, scale: 4 }).notNull(),
+  p10: decimal("p10", { precision: 18, scale: 4 }),
+  p90: decimal("p90", { precision: 18, scale: 4 }),
+  modelo: varchar("modelo", { length: 60 }),
+});
+
+export const previsaoV6ResumoSku = mysqlTable("previsao_v6_resumo_sku", {
+  id: int("id").autoincrement().primaryKey(),
+  jobId: int("jobId").notNull(),
+  sku: varchar("sku", { length: 80 }).notNull(),
+  marca: varchar("marca", { length: 100 }),
+  classeAbc: varchar("classeAbc", { length: 2 }),
+  padraoSb: varchar("padraoSb", { length: 20 }),
+  cicloVida: varchar("cicloVida", { length: 20 }),
+  hist12m: decimal("hist12m", { precision: 18, scale: 4 }),
+  prev12m: decimal("prev12m", { precision: 18, scale: 4 }),
+  varPct: decimal("varPct", { precision: 12, scale: 4 }),
+  modelo: varchar("modelo", { length: 60 }),
+  wmapeBacktest: decimal("wmapeBacktest", { precision: 12, scale: 6 }),
+  wmapeOficial12m: decimal("wmapeOficial12m", { precision: 12, scale: 6 }),
+  vies: decimal("vies", { precision: 12, scale: 6 }),
+  fva: decimal("fva", { precision: 12, scale: 6 }),
+  confianca: varchar("confianca", { length: 10 }),
+  flags: varchar("flags", { length: 500 }),
+  motivo: varchar("motivo", { length: 255 }),
+  valorOriginalJson: text("valorOriginalJson"),
+  qtdContratual: decimal("qtdContratual", { precision: 18, scale: 4 }),
+});
+
+export const previsaoV6Diagnostico = mysqlTable("previsao_v6_diagnostico", {
+  id: int("id").autoincrement().primaryKey(),
+  jobId: int("jobId").notNull(),
+  sku: varchar("sku", { length: 80 }).notNull(),
+  modelo: varchar("modelo", { length: 60 }).notNull(),
+  wmape: decimal("wmape", { precision: 12, scale: 6 }),
+  vies: decimal("vies", { precision: 12, scale: 6 }),
+  descartado: boolean("descartado").default(false).notNull(),
+  motivo: varchar("motivo", { length: 255 }),
+});
+
 // ==================== SAZONALIDADE POR MARCA (Passo 3) ====================
 export const sazonalidadeMarca = mysqlTable("sazonalidade_marca", {
   id: int("id").autoincrement().primaryKey(),

@@ -6,6 +6,12 @@ import { spawn } from "child_process";
 import XLSX from "xlsx";
 import type { WorkBook, WorkSheet } from "xlsx";
 import * as db from "./db";
+import {
+  getPrevisaoV6ParametrosDefault,
+  isPrevisaoV6Job,
+  jsonPathForJob,
+  persistPrevisaoV6FromJson,
+} from "./services/previsao-v6";
 
 type UploadedFileInput = {
   fileName: string;
@@ -16,6 +22,7 @@ type CreatePrevisaoJobInput = {
   createdBy?: string | null;
   origin?: "SYSTEM" | "UPLOAD";
   sourceMetadata?: unknown;
+  scriptVersion?: string;
   vendas: UploadedFileInput;
   previsto?: UploadedFileInput | null;
   clientes?: UploadedFileInput | null;
@@ -28,7 +35,11 @@ type CreateCiclo13UploadJobInput = {
 
 const SCRIPT_NAME = "previsao_demanda_final_v5_2_COMPLETO.py";
 const SCRIPT_HELPER_NAME = "previsao_meses.py";
+const V6_PACKAGE_DIR = "previsao_mts_v6";
+const V6_MAIN_MODULE = "previsao_mts_v6.main";
 const CICLO_13_SCRIPT_VERSION = "ciclo13-upload";
+export const PREVISAO_SCRIPT_V52 = "v5.2-COMPLETO";
+export const PREVISAO_SCRIPT_V6 = "v6-MTS";
 const INPUT_VENDAS_NAME = "1- Base de Dados Vendas.xlsx";
 const INPUT_PREVISTO_NAME = "1-BasedeDadosPrevisto.xlsx";
 const INPUT_CLIENTES_NAME = "1-BasedeDadosClientes.xlsx";
@@ -511,6 +522,49 @@ async function ensureJobsRoot() {
   await fs.mkdir(JOBS_ROOT, { recursive: true });
 }
 
+async function findPrevisaoV6SourceDir() {
+  const candidates = [
+    path.resolve(process.cwd(), "scripts-previsao", V6_PACKAGE_DIR),
+    path.resolve(process.cwd(), "..", "sop-system", "scripts-previsao", V6_PACKAGE_DIR),
+  ];
+  for (const candidate of candidates) {
+    try {
+      await fs.access(candidate);
+      return candidate;
+    } catch {
+      // continue
+    }
+  }
+  throw new Error(`Pacote ${V6_PACKAGE_DIR} não encontrado.`);
+}
+
+const INPUT_OFICIAL_JSON_NAME = "previsao_oficial_hist.json";
+
+async function stagePrevisaoV6InWorkdir(workdir: string, writeLog: (line: string) => void) {
+  const srcDir = await findPrevisaoV6SourceDir();
+  const dest = path.join(workdir, V6_PACKAGE_DIR);
+  await fs.cp(srcDir, dest, { recursive: true });
+  const mesesSrc = path.join(path.dirname(srcDir), SCRIPT_HELPER_NAME);
+  await fs.copyFile(mesesSrc, path.join(workdir, SCRIPT_HELPER_NAME));
+  const params = (await getPrevisaoV6ParametrosDefault()) || {};
+  const paramsPath = path.join(workdir, "previsao_v6_params.json");
+  await fs.writeFile(paramsPath, JSON.stringify(params, null, 2), "utf8");
+  try {
+    const { exportPrevisaoOficialHistJson } = await import("./services/previsao-v6");
+    const rows = await exportPrevisaoOficialHistJson();
+    if (rows.length > 0) {
+      const oficialPath = path.join(workdir, INPUT_OFICIAL_JSON_NAME);
+      await fs.writeFile(oficialPath, JSON.stringify(rows, null, 2), "utf8");
+      writeLog(`[v6] Previsao oficial exportada do banco (${rows.length} linhas).`);
+    }
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    writeLog(`[v6] Aviso: nao foi possivel exportar previsao oficial: ${msg}`);
+  }
+  writeLog(`[v6] Pacote copiado de ${srcDir}`);
+  return paramsPath;
+}
+
 async function findScriptPath() {
   const candidates = [
     path.resolve(process.cwd(), "scripts-previsao", SCRIPT_NAME),
@@ -648,27 +702,73 @@ async function runJob(jobId: number) {
     const effectiveWorkdir = latestJob?.workdir || job.workdir;
     const outputName = latestJob?.outputFileName || job.outputFileName || getOutputFileName(jobId);
 
-    const scriptPath = await findScriptPath();
-    const scriptBuffer = await fs.readFile(scriptPath);
-    const scriptHash = sha256(scriptBuffer);
-    const localScriptPath = path.join(effectiveWorkdir, SCRIPT_NAME);
-    await fs.writeFile(localScriptPath, scriptBuffer);
+    const jobVersion = latestJob?.scriptVersion || job.scriptVersion || PREVISAO_SCRIPT_V52;
+    const isV6 = isPrevisaoV6Job(jobVersion);
 
-    const helperSourcePath = path.join(path.dirname(scriptPath), SCRIPT_HELPER_NAME);
-    try {
-      const helperBuffer = await fs.readFile(helperSourcePath);
-      await fs.writeFile(path.join(effectiveWorkdir, SCRIPT_HELPER_NAME), helperBuffer);
-      writeLog(`[job ${jobId}] Helper copiado: ${SCRIPT_HELPER_NAME}`);
-    } catch {
-      writeLog(
-        `[job ${jobId}] Aviso: helper ${SCRIPT_HELPER_NAME} nao encontrado em ${helperSourcePath}`
-      );
+    const pythonCommand = process.env.PREVISAO_PYTHON_CMD || "python";
+    let args: string[];
+    let scriptHash: string;
+
+    if (isV6) {
+      const paramsPath = await stagePrevisaoV6InWorkdir(effectiveWorkdir, writeLog);
+      const pkgMain = path.join(effectiveWorkdir, V6_PACKAGE_DIR, "main.py");
+      const scriptBuffer = await fs.readFile(pkgMain);
+      scriptHash = sha256(scriptBuffer);
+      args = [
+        "-m",
+        V6_MAIN_MODULE,
+        "--arquivo",
+        INPUT_VENDAS_NAME,
+        "--saida",
+        outputName,
+        "--params",
+        path.basename(paramsPath),
+      ];
+      const previstoInWorkdir = path.join(effectiveWorkdir, INPUT_PREVISTO_NAME);
+      const hasPrevisto = await fs
+        .access(previstoInWorkdir)
+        .then(() => true)
+        .catch(() => false);
+      if (hasPrevisto) {
+        args.push("--previsto", INPUT_PREVISTO_NAME);
+      }
+      const oficialInWorkdir = path.join(effectiveWorkdir, INPUT_OFICIAL_JSON_NAME);
+      const hasOficial = await fs
+        .access(oficialInWorkdir)
+        .then(() => true)
+        .catch(() => false);
+      if (hasOficial) {
+        args.push("--oficial-json", INPUT_OFICIAL_JSON_NAME);
+      }
+      const deParaInWorkdir = path.join(effectiveWorkdir, "de_para.csv");
+      const hasDePara = await fs
+        .access(deParaInWorkdir)
+        .then(() => true)
+        .catch(() => false);
+      if (hasDePara) {
+        args.push("--de-para", "de_para.csv");
+      }
+    } else {
+      const scriptPath = await findScriptPath();
+      const scriptBuffer = await fs.readFile(scriptPath);
+      scriptHash = sha256(scriptBuffer);
+      const localScriptPath = path.join(effectiveWorkdir, SCRIPT_NAME);
+      await fs.writeFile(localScriptPath, scriptBuffer);
+
+      const helperSourcePath = path.join(path.dirname(scriptPath), SCRIPT_HELPER_NAME);
+      try {
+        const helperBuffer = await fs.readFile(helperSourcePath);
+        await fs.writeFile(path.join(effectiveWorkdir, SCRIPT_HELPER_NAME), helperBuffer);
+        writeLog(`[job ${jobId}] Helper copiado: ${SCRIPT_HELPER_NAME}`);
+      } catch {
+        writeLog(
+          `[job ${jobId}] Aviso: helper ${SCRIPT_HELPER_NAME} nao encontrado em ${helperSourcePath}`
+        );
+      }
+      args = [SCRIPT_NAME, "--arquivo", INPUT_VENDAS_NAME, "--saida", outputName];
     }
 
     await db.updatePrevisaoPythonJob(jobId, { scriptHash });
-
-    const pythonCommand = process.env.PREVISAO_PYTHON_CMD || "python";
-    const args = [SCRIPT_NAME, "--arquivo", INPUT_VENDAS_NAME, "--saida", outputName];
     const timeoutMinutesRaw = Number(process.env.PREVISAO_PYTHON_TIMEOUT_MIN || "35");
     const timeoutMinutes =
       Number.isFinite(timeoutMinutesRaw) && timeoutMinutesRaw > 0 ? timeoutMinutesRaw : 35;
@@ -683,7 +783,10 @@ async function runJob(jobId: number) {
         ? String(Math.max(1, Math.floor(workerThreadsRaw)))
         : "2";
 
-    writeLog(`[job ${jobId}] Script: ${scriptPath}`);
+    writeLog(`[job ${jobId}] Versao: ${jobVersion}`);
+    if (!isV6) {
+      writeLog(`[job ${jobId}] Script legado v5.2`);
+    }
     writeLog(`[job ${jobId}] SHA-256 do script: ${scriptHash}`);
     writeLog(`[job ${jobId}] Comando: ${pythonCommand} ${args.join(" ")}`);
     writeLog(`[job ${jobId}] Timeout configurado: ${timeoutMinutes} min`);
@@ -699,6 +802,7 @@ async function runJob(jobId: number) {
         shell: false,
         env: {
           ...process.env,
+          PYTHONPATH: effectiveWorkdir,
           PYTHONUTF8: "1",
           PYTHONIOENCODING: "utf-8",
           OMP_NUM_THREADS: workerThreads,
@@ -761,6 +865,25 @@ async function runJob(jobId: number) {
       .catch(() => false);
 
     if (!timedOut && exitCode === 0 && outputExists) {
+      if (isV6) {
+        try {
+          const jsonPath = jsonPathForJob(effectiveWorkdir, outputName);
+          await persistPrevisaoV6FromJson(jobId, jsonPath);
+          writeLog(`[job ${jobId}] Resultados v6 persistidos no banco.`);
+        } catch (persistErr) {
+          const msg = persistErr instanceof Error ? persistErr.message : String(persistErr);
+          writeLog(`[job ${jobId}] Falha ao persistir v6 no banco: ${msg}`);
+          await db.updatePrevisaoPythonJob(jobId, {
+            status: "ERROR",
+            finishedAt: new Date(),
+            exitCode: 1,
+            outputFileName: outputName,
+            message: `Saida gerada mas persistencia no banco falhou: ${msg}`,
+          });
+          writeLog(`[job ${jobId}] Falha: persistencia v6.`);
+          return;
+        }
+      }
       await db.updatePrevisaoPythonJob(jobId, {
         status: "SUCCESS",
         finishedAt: new Date(),
@@ -821,9 +944,10 @@ export async function createAndQueuePrevisaoJob(input: CreatePrevisaoJobInput) {
       : null,
   };
 
+  const scriptVersion = input.scriptVersion?.trim() || PREVISAO_SCRIPT_V52;
   const created = await db.createPrevisaoPythonJob({
     status: "PENDING",
-    scriptVersion: "v5.2-COMPLETO",
+    scriptVersion,
     inputMetadataJson: JSON.stringify(inputMetadata),
     createdBy: input.createdBy ?? null,
     vendasFileName: input.vendas.fileName || INPUT_VENDAS_NAME,
