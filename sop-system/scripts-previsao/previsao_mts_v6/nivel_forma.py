@@ -23,18 +23,32 @@ def escalar_curva_para_total(curva: np.ndarray, total: float) -> np.ndarray:
     return np.asarray(curva[:12], dtype=float) * (total / s)
 
 
+NIVEIS_TENDENCIA = frozenset({"theta", "holt"})
+
+
+def _janela_cortes(max_corte: int, min_meses_hist: int, params: ParametrosPrevisaoV6) -> List[int]:
+    if max_corte < min_meses_hist:
+        return []
+    n_max = max(params.nivel_min_cortes_backtest, params.nivel_max_cortes_backtest)
+    inicio = max(min_meses_hist, max_corte - n_max + 1)
+    return list(range(inicio, max_corte + 1))
+
+
 def _cortes_mensais(
     n: int,
     min_meses_hist: int,
     params: ParametrosPrevisaoV6,
-) -> List[int]:
+) -> tuple[List[int], int | None]:
+    """Cortes de seleção em passo 1. Os últimos 12 meses ficam só para a confirmação."""
+    origem_conf = n - 12 if n >= min_meses_hist + 24 else None
+    if origem_conf is not None:
+        cortes = _janela_cortes(n - 24, min_meses_hist, params)
+        if len(cortes) >= params.nivel_min_cortes_backtest:
+            return cortes, origem_conf
     max_corte = n - 12
     if max_corte < min_meses_hist:
-        return []
-    # Passo 1 mês na janela recente (evita os ~4 cortes esparsos e correlacionados).
-    n_max = max(params.nivel_min_cortes_backtest, params.nivel_max_cortes_backtest)
-    inicio = max(min_meses_hist, max_corte - n_max + 1)
-    return list(range(inicio, max_corte + 1))
+        return [], None
+    return _janela_cortes(max_corte, min_meses_hist, params), None
 
 
 @dataclass
@@ -43,15 +57,21 @@ class NivelBacktestCache:
     params: ParametrosPrevisaoV6
     min_meses_hist: int
     cortes: List[int] = field(init=False)
+    origem_confirmacao: int | None = field(init=False)
     treinos: Dict[int, np.ndarray] = field(init=False)
     somas_real12: Dict[int, float] = field(init=False)
     _pred_soma: Dict[Tuple[str, int], float] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
-        self.cortes = _cortes_mensais(len(self.serie_real), self.min_meses_hist, self.params)
+        self.cortes, self.origem_confirmacao = _cortes_mensais(
+            len(self.serie_real), self.min_meses_hist, self.params
+        )
         self.treinos = {}
         self.somas_real12 = {}
-        for c in self.cortes:
+        origens = list(self.cortes)
+        if self.origem_confirmacao is not None and self.origem_confirmacao not in origens:
+            origens.append(self.origem_confirmacao)
+        for c in origens:
             self.treinos[c] = winsorizar_iqr(
                 self.serie_real[:c], self.params.winsor_iqr_mult
             )[0]
@@ -115,6 +135,55 @@ def _corte_minimo_vitorias(n_cortes: int, params: ParametrosPrevisaoV6) -> int:
     return max(1, int(np.ceil(frac * n_cortes)))
 
 
+def _margem_candidato(nome: str, params: ParametrosPrevisaoV6) -> float:
+    if nome in NIVEIS_TENDENCIA:
+        return float(params.margem_nivel_tendencia)
+    return float(params.margem_nivel)
+
+
+def confirma_holdout_interno(
+    cache: NivelBacktestCache,
+    nome_ch: str,
+    fn_ch: ForecastFn,
+    nome_ba: str,
+    fn_ba: ForecastFn,
+) -> bool:
+    """O último ano do treino não entra nos cortes. O desafiante tem de vencê-lo."""
+    c = cache.origem_confirmacao
+    if c is None:
+        return False
+    sr = cache.somas_real12.get(c, 0.0)
+    if sr <= 0:
+        return False
+    pr_ch = cache.soma_predito(nome_ch, fn_ch, c)
+    pr_ba = cache.soma_predito(nome_ba, fn_ba, c)
+    if pr_ch is None or pr_ba is None:
+        return False
+    return abs(pr_ch - sr) < abs(pr_ba - sr) - 1e-9
+
+
+def lift_subprevisao_naive(serie: np.ndarray, params: ParametrosPrevisaoV6) -> float:
+    """
+    Alta limitada do total cru quando o naive subpreviu os dois últimos anos.
+    Entra antes de fixar o total. Pico isolado (gap alto) não altera o nível.
+    """
+    n = len(serie)
+    if n < 36:
+        return 0.0
+    gaps: List[float] = []
+    for origin in (n - 12, n - 24):
+        if origin < 12:
+            return 0.0
+        pred = float(np.sum(serie[origin - 12 : origin]))
+        real = float(np.sum(serie[origin : origin + 12]))
+        if real <= 0 or pred <= 0:
+            return 0.0
+        gaps.append((real - pred) / real)
+    if any(g < params.vies_lift_min or g > params.vies_lift_max_gap for g in gaps):
+        return 0.0
+    return float(min(gaps[0], params.vies_lift_teto))
+
+
 def _aceita_desafiante(
     cache: NivelBacktestCache,
     nome_ch: str,
@@ -125,7 +194,7 @@ def _aceita_desafiante(
     params: ParametrosPrevisaoV6,
 ) -> Tuple[bool, float | None]:
     """Mesma decisão da média em todos os cortes, com parada quando já é impossível vencer."""
-    margem = 1.0 - float(params.margem_nivel)
+    margem = 1.0 - _margem_candidato(nome_ch, params)
     teto = err_ba * margem
     errs: List[float] = []
     wins = 0
@@ -217,7 +286,11 @@ def selecionar_nivel_e_forma(
 
     for nome_ch, fn_ch in desafiantes:
         ok, err_ch = _aceita_desafiante(bt, nome_ch, fn_ch, baseline_nome, baseline_fn, err_ba, params)
-        if ok and err_ch is not None and (melhor_err is None or err_ch < melhor_err - 1e-12):
+        if not ok or err_ch is None:
+            continue
+        if not confirma_holdout_interno(bt, nome_ch, fn_ch, baseline_nome, baseline_fn):
+            continue
+        if melhor_err is None or err_ch < melhor_err - 1e-12:
             melhor_err = err_ch
             nivel_nome = nome_ch
             nivel_fn = fn_ch
@@ -225,6 +298,8 @@ def selecionar_nivel_e_forma(
     serie_nivel = bt.serie_real if nivel_nome in NIVEIS_SERIE_CRUA else treino_win
     prev_nivel = nivel_fn(serie_nivel, 12)
     total = float(np.sum(prev_nivel[:12]))
+    if nivel_nome in NIVEIS_SERIE_CRUA:
+        total *= 1.0 + lift_subprevisao_naive(bt.serie_real, params)
     curva = escalar_curva_para_total(forma_curva, total)
     modelo = f"nivel:{nivel_nome}+forma:{forma_nome}"
     return modelo, curva

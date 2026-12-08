@@ -67,6 +67,8 @@ Também: média 12M, oficial (quando houver) e `wmape_total12_*_media_simples` (
 
 Nível naive sazonal ou média 12M usa a série crua. Depois de fixado, a forma só redistribui esse total (a correção de viés não o altera).
 
+Desafiante de nível (theta, Holt, ensemble, shrinkage) só substitui o padrão se vencer os cortes **e** o último ano do treino, que fica fora desses cortes. Theta e Holt usam `margem_nivel_tendencia` (padrão 20%). Se o naive subpreviu os dois últimos anos de forma moderada, o total cru sobe no máximo `vies_lift_teto` (3%) antes de ser fixado.
+
 ### Itens novos (`regra_item_novo`, padrão `repete_realizado`)
 
 | Valor | Total 12M |

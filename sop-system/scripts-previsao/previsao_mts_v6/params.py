@@ -35,6 +35,10 @@ class ParametrosPrevisaoV6:
     meses_rampa_novo: int = 6
     meses_min_nivel_total: int = 24
     margem_nivel: float = 0.10
+    margem_nivel_tendencia: float = 0.20
+    vies_lift_min: float = 0.02
+    vies_lift_teto: float = 0.03
+    vies_lift_max_gap: float = 0.08
     nivel_min_cortes_backtest: int = 6
     nivel_frac_cortes_vencer: float = 2.0 / 3.0
     nivel_max_cortes_backtest: int = 18
