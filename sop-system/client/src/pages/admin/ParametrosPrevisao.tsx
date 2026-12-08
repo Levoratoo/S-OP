@@ -1,82 +1,84 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { trpc } from "@/lib/trpc";
+import {
+  CAMPOS_PARAMETRO_V6,
+  GRUPOS_PARAMETRO_V6,
+  PREVISAO_V6_DEFAULTS,
+  type CampoParametroV6,
+} from "@shared/previsaoV6Defaults";
 import { Loader2, Save, Upload } from "lucide-react";
 import { toast } from "sonner";
 
-type ParamForm = {
-  ratio_total_min: number;
-  ratio_total_max: number;
-  lag_previsao_oficial: number;
-  meses_item_novo: number;
-  meses_inativo_sem_venda: number;
-  regra_item_novo: string;
-  meses_min_nivel_novo: number;
-  limite_correcao_vies_pct: number;
-  peso_vies_selecao: number;
-};
+type FormState = Record<string, string | boolean>;
 
-const DEFAULT_FORM: ParamForm = {
-  ratio_total_min: 0.5,
-  ratio_total_max: 2,
-  lag_previsao_oficial: 0,
-  meses_item_novo: 6,
-  meses_inativo_sem_venda: 6,
-  regra_item_novo: "repete_realizado",
-  meses_min_nivel_novo: 3,
-  limite_correcao_vies_pct: 15,
-  peso_vies_selecao: 0.15,
-};
+function valorDoCampo(src: Record<string, unknown>, campo: CampoParametroV6): string | boolean {
+  const bruto = src[campo.key] ?? PREVISAO_V6_DEFAULTS[campo.key];
+  if (campo.kind === "bool") return Boolean(bruto);
+  if (campo.kind === "list" && Array.isArray(bruto)) return bruto.join(", ");
+  if (bruto === null || bruto === undefined) return "";
+  return String(bruto);
+}
 
-function readAsBase64(file: File): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = () => {
-      const result = String(reader.result || "");
-      const b64 = result.includes(",") ? result.split(",")[1]! : result;
-      resolve(b64);
-    };
-    reader.onerror = () => reject(reader.error);
-    reader.readAsDataURL(file);
-  });
+function estadoInicial(src: Record<string, unknown> | undefined): FormState {
+  const base = (src ?? {}) as Record<string, unknown>;
+  const out: FormState = {};
+  for (const campo of CAMPOS_PARAMETRO_V6) out[campo.key] = valorDoCampo(base, campo);
+  return out;
+}
+
+function lerGravado(campo: CampoParametroV6, raw: string | boolean): unknown {
+  if (campo.kind === "bool") return Boolean(raw);
+  const texto = String(raw).trim();
+  if (campo.kind === "list") {
+    return texto
+      .split(",")
+      .map(parte => Number(parte.trim()))
+      .filter(n => Number.isFinite(n));
+  }
+  if (campo.kind === "text" || campo.kind === "select") return texto;
+  if (texto === "" && PREVISAO_V6_DEFAULTS[campo.key] === null) return null;
+  if (campo.kind === "int") return Number.parseInt(texto, 10);
+  return Number(texto);
 }
 
 export default function ParametrosPrevisao() {
   const { data, isLoading } = trpc.previsaoPython.v6ParametrosGet.useQuery();
   const setMutation = trpc.previsaoPython.v6ParametrosSet.useMutation();
   const importMutation = trpc.previsaoPython.v6ImportPrevisaoOficial.useMutation();
-  const [form, setForm] = useState<ParamForm>(DEFAULT_FORM);
+  const [form, setForm] = useState<FormState>(() => estadoInicial(undefined));
 
   useEffect(() => {
     if (!data || typeof data !== "object") return;
-    setForm(prev => ({
-      ...prev,
-      ratio_total_min: Number(data.ratio_total_min ?? prev.ratio_total_min),
-      ratio_total_max: Number(data.ratio_total_max ?? prev.ratio_total_max),
-      lag_previsao_oficial: Number(data.lag_previsao_oficial ?? prev.lag_previsao_oficial),
-      meses_item_novo: Number(data.meses_item_novo ?? prev.meses_item_novo),
-      meses_inativo_sem_venda: Number(data.meses_inativo_sem_venda ?? prev.meses_inativo_sem_venda),
-      regra_item_novo: String(data.regra_item_novo ?? prev.regra_item_novo),
-      meses_min_nivel_novo: Number(data.meses_min_nivel_novo ?? prev.meses_min_nivel_novo),
-      limite_correcao_vies_pct: Number(data.limite_correcao_vies_pct ?? prev.limite_correcao_vies_pct),
-      peso_vies_selecao: Number(data.peso_vies_selecao ?? prev.peso_vies_selecao),
-    }));
+    setForm(estadoInicial(data as Record<string, unknown>));
   }, [data]);
 
+  const porChave = useMemo(() => {
+    const mapa = new Map(CAMPOS_PARAMETRO_V6.map(campo => [campo.key, campo]));
+    return mapa;
+  }, []);
+
   const salvar = async () => {
-    if (form.ratio_total_min <= 0 || form.ratio_total_max < form.ratio_total_min) {
-      toast.error("Travas inválidas: min deve ser > 0 e max ≥ min.");
+    const ratioMin = Number(form.ratio_total_min);
+    const ratioMax = Number(form.ratio_total_max);
+    if (!(ratioMin > 0) || !(ratioMax >= ratioMin)) {
+      toast.error("Travas inválidas: a mínima deve ser maior que 0 e a máxima maior ou igual à mínima.");
       return;
     }
-    if (form.lag_previsao_oficial < 0) {
-      toast.error("Lag da previsão oficial não pode ser negativo.");
+    if (Number(form.lag_previsao_oficial) < 0) {
+      toast.error("O lag da previsão oficial não pode ser negativo.");
       return;
     }
-    const merged = { ...(data && typeof data === "object" ? data : {}), ...form };
-    await setMutation.mutateAsync({ valorJson: merged });
+    const saida: Record<string, unknown> = {
+      ...(data && typeof data === "object" ? data : {}),
+    };
+    for (const campo of CAMPOS_PARAMETRO_V6) {
+      saida[campo.key] = lerGravado(campo, form[campo.key] ?? "");
+    }
+    await setMutation.mutateAsync({ valorJson: saida });
     toast.success("Parâmetros v6 salvos.");
   };
 
@@ -95,69 +97,73 @@ export default function ParametrosPrevisao() {
     }
   };
 
-  const numField = (key: keyof ParamForm, label: string, step = "0.01") => (
-    <div className="space-y-1">
-      <Label htmlFor={key}>{label}</Label>
-      <Input
-        id={key}
-        type="number"
-        step={step}
-        value={form[key]}
-        onChange={e => setForm(f => ({ ...f, [key]: Number(e.target.value) }))}
-      />
-    </div>
-  );
+  const campoUi = (key: string) => {
+    const campo = porChave.get(key as CampoParametroV6["key"]);
+    if (!campo) return null;
+    const valor = form[campo.key];
+    return (
+      <div key={campo.key} className="space-y-1">
+        <Label htmlFor={campo.key}>{campo.label}</Label>
+        {campo.kind === "bool" ? (
+          <label className="flex items-center gap-2 text-sm">
+            <input
+              id={campo.key}
+              type="checkbox"
+              checked={Boolean(valor)}
+              onChange={e => setForm(f => ({ ...f, [campo.key]: e.target.checked }))}
+            />
+            Ligado
+          </label>
+        ) : campo.kind === "select" ? (
+          <select
+            id={campo.key}
+            className="flex h-9 w-full rounded-md border border-input bg-transparent px-3 text-sm"
+            value={String(valor ?? "")}
+            onChange={e => setForm(f => ({ ...f, [campo.key]: e.target.value }))}
+          >
+            {(campo.options ?? []).map(op => (
+              <option key={op.value} value={op.value}>
+                {op.label}
+              </option>
+            ))}
+          </select>
+        ) : (
+          <Input
+            id={campo.key}
+            type={campo.kind === "list" || campo.kind === "text" ? "text" : "number"}
+            step={campo.step}
+            value={valor === false ? "" : String(valor ?? "")}
+            onChange={e => setForm(f => ({ ...f, [campo.key]: e.target.value }))}
+          />
+        )}
+        <p className="text-xs text-muted-foreground">{campo.help}</p>
+      </div>
+    );
+  };
 
   return (
-    <div className="mx-auto max-w-3xl space-y-6 p-6">
-      <Card>
-        <CardHeader>
-          <CardTitle>Parâmetros — Previsão MTS v6</CardTitle>
-          <CardDescription>
-            Travas, lag da previsão oficial (versão final do mês; padrão 0), ciclo de vida e correção
-            de viés do modelo. A v5.2 não usa estes valores.
-          </CardDescription>
-        </CardHeader>
-        <CardContent className="grid gap-4 sm:grid-cols-2">
-          {isLoading ? (
-            <Loader2 className="h-6 w-6 animate-spin" />
-          ) : (
-            <>
-              {numField("ratio_total_min", "Trava mínima (× hist 12M)")}
-              {numField("ratio_total_max", "Trava máxima (× hist 12M)")}
-              {numField("lag_previsao_oficial", "Lag previsão oficial (meses)", "1")}
-              {numField("meses_item_novo", "Meses SKU novo", "1")}
-              {numField("meses_inativo_sem_venda", "Meses inativo sem venda", "1")}
-              <div className="space-y-1">
-                <Label htmlFor="regra_item_novo">Regra item novo (total 12M)</Label>
-                <select
-                  id="regra_item_novo"
-                  className="flex h-9 w-full rounded-md border border-input bg-transparent px-3 text-sm"
-                  value={form.regra_item_novo}
-                  onChange={e => setForm(f => ({ ...f, regra_item_novo: e.target.value }))}
-                >
-                  <option value="repete_realizado">Repete realizado (sem ×12)</option>
-                  <option value="nivel_recente">Nível recente × 12</option>
-                  <option value="rampa">Rampa (6 meses)</option>
-                </select>
-              </div>
-              {numField("meses_min_nivel_novo", "Meses com venda p/ nível recente", "1")}
-              {numField("limite_correcao_vies_pct", "Limite correção viés (%)", "1")}
-              {numField("peso_vies_selecao", "Peso |viés| na seleção")}
-              <div className="sm:col-span-2">
-                <Button onClick={() => void salvar()} disabled={setMutation.isPending}>
-                  {setMutation.isPending ? (
-                    <Loader2 className="mr-2 h-4 w-4 animate-spin" />
-                  ) : (
-                    <Save className="mr-2 h-4 w-4" />
-                  )}
-                  Salvar parâmetros
-                </Button>
-              </div>
-            </>
-          )}
-        </CardContent>
-      </Card>
+    <div className="mx-auto max-w-4xl space-y-6 p-6">
+      {isLoading ? (
+        <Loader2 className="h-6 w-6 animate-spin" />
+      ) : (
+        GRUPOS_PARAMETRO_V6.map(grupo => (
+          <Card key={grupo.titulo}>
+            <CardHeader>
+              <CardTitle>{grupo.titulo}</CardTitle>
+              <CardDescription>{grupo.ajuda}</CardDescription>
+            </CardHeader>
+            <CardContent className="grid gap-4 sm:grid-cols-2">{grupo.keys.map(campoUi)}</CardContent>
+          </Card>
+        ))
+      )}
+      <Button onClick={() => void salvar()} disabled={setMutation.isPending || isLoading}>
+        {setMutation.isPending ? (
+          <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+        ) : (
+          <Save className="mr-2 h-4 w-4" />
+        )}
+        Salvar parâmetros
+      </Button>
 
       <Card>
         <CardHeader>
@@ -181,4 +187,17 @@ export default function ParametrosPrevisao() {
       </Card>
     </div>
   );
+}
+
+function readAsBase64(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      const result = String(reader.result || "");
+      const b64 = result.includes(",") ? result.split(",")[1]! : result;
+      resolve(b64);
+    };
+    reader.onerror = () => reject(reader.error);
+    reader.readAsDataURL(file);
+  });
 }

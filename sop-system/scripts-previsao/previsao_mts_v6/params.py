@@ -1,4 +1,7 @@
-"""Parâmetros padrão da previsão v6 (sobrescritos pela tabela admin / JSON do job)."""
+"""Parâmetros padrão da previsão v6 (sobrescritos pela tabela admin / JSON do job).
+
+Espelho validado: sop-system/shared/previsao-v6-defaults.json — os testes exigem igualdade chave a chave.
+"""
 
 from __future__ import annotations
 

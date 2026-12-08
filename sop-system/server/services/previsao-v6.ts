@@ -14,6 +14,7 @@ import {
 } from "../../drizzle/schema";
 import { getDb } from "../db";
 import { mesAlvoAbs, normalizeMesAlvoToIso } from "../../shared/mes-alvo";
+import { mergePrevisaoV6Parametros } from "../../shared/previsaoV6Defaults";
 
 export const PREVISAO_V6_SCRIPT_VERSION = "v6-MTS";
 
@@ -23,17 +24,18 @@ export function isPrevisaoV6Job(scriptVersion: string | null | undefined) {
 
 export async function getPrevisaoV6ParametrosDefault() {
   const db = await getDb();
-  if (!db) return null;
+  if (!db) return mergePrevisaoV6Parametros(null);
   const rows = await db
     .select()
     .from(previsaoV6Parametros)
     .where(eq(previsaoV6Parametros.chave, "default"))
     .limit(1);
-  if (!rows[0]?.valorJson) return null;
+  if (!rows[0]?.valorJson) return mergePrevisaoV6Parametros(null);
   try {
-    return JSON.parse(rows[0].valorJson) as Record<string, unknown>;
+    const armazenado = JSON.parse(rows[0].valorJson) as Record<string, unknown>;
+    return mergePrevisaoV6Parametros(armazenado);
   } catch {
-    return null;
+    return mergePrevisaoV6Parametros(null);
   }
 }
 
