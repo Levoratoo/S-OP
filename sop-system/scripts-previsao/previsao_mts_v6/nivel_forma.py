@@ -84,6 +84,8 @@ class NivelBacktestCache:
         key = (nome, corte)
         if key not in self._pred_soma:
             serie = self.serie_real[:corte] if nome in NIVEIS_SERIE_CRUA else self.treinos[corte]
+            # O ajuste do modelo, se já foi feito neste corte (seleção ou confirmação),
+            # é reusado pelo cache do SKU dentro de fn.
             pred = fn(serie, 12)
             self._pred_soma[key] = float(np.sum(pred[:12]))
         return self._pred_soma[key]

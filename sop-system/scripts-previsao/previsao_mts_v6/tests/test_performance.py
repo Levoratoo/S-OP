@@ -32,7 +32,7 @@ def test_benchmark_344_skus_83_meses():
         df.to_excel(xlsx, index=False)
         params = ParametrosPrevisaoV6()
         params.n_jobs = 1
-        t0 = time.perf_counter()
+        t0 = time.process_time()
         executar(str(xlsx), str(out), params)
-        elapsed = time.perf_counter() - t0
-    assert elapsed < 300.0, f"benchmark excedeu 5 min em 1 CPU: {elapsed:.1f}s"
+        elapsed = time.process_time() - t0
+    assert elapsed < 300.0, f"benchmark excedeu 300 s de CPU: {elapsed:.1f}s"

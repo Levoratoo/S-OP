@@ -10,7 +10,7 @@ from typing import Callable, Dict, List, Optional, Tuple
 
 import numpy as np
 
-from .modelo_ctx import ModelFitContext, get_model_fit_context
+from .modelo_ctx import ModelFitContext, cached_fit, cached_forecast, get_model_fit_context
 from .params import ParametrosPrevisaoV6
 from .preparo import PadraoDemanda
 
@@ -123,52 +123,66 @@ def forecast_tsb(serie: np.ndarray, h: int, alpha: float = 0.1, beta: float = 0.
 
 
 def forecast_ses(serie: np.ndarray, h: int) -> np.ndarray:
-    if not STATSMODELS_OK or len(serie) < 2:
-        return forecast_media_12m_corridos(serie, h)
-    try:
-        model = ExponentialSmoothing(serie.astype(float), trend=None, seasonal=None)
-        fit = model.fit(optimized=True)
-        return _garantir_finito(fit.forecast(h))
-    except Exception:
-        return forecast_media_12m_corridos(serie, h)
+    def produzir() -> np.ndarray:
+        if not STATSMODELS_OK or len(serie) < 2:
+            return forecast_media_12m_corridos(serie, h)
+        try:
+            model = ExponentialSmoothing(serie.astype(float), trend=None, seasonal=None)
+            fit = cached_fit("ses", serie, model.fit)
+            return _garantir_finito(fit.forecast(h))
+        except Exception:
+            return forecast_media_12m_corridos(serie, h)
+
+    return cached_forecast("ses", serie, h, produzir)
 
 
 def forecast_holt(serie: np.ndarray, h: int, damping: float = 0.98) -> np.ndarray:
-    if not STATSMODELS_OK or len(serie) < 3:
-        return forecast_media_12m_corridos(serie, h)
-    try:
-        phi = min(max(float(damping), 0.8), 0.99)
-        model = ExponentialSmoothing(
-            serie.astype(float), trend="add", damped_trend=True, damping_trend=phi, seasonal=None
-        )
-        fit = model.fit(optimized=True)
-        return _garantir_finito(fit.forecast(h))
-    except Exception:
-        return forecast_media_12m_corridos(serie, h)
+    phi = min(max(float(damping), 0.8), 0.99)
+    nome = f"holt|{phi:.8f}"
+
+    def produzir() -> np.ndarray:
+        if not STATSMODELS_OK or len(serie) < 3:
+            return forecast_media_12m_corridos(serie, h)
+        try:
+            model = ExponentialSmoothing(
+                serie.astype(float), trend="add", damped_trend=True, damping_trend=phi, seasonal=None
+            )
+            fit = cached_fit(nome, serie, lambda: model.fit(optimized=True))
+            return _garantir_finito(fit.forecast(h))
+        except Exception:
+            return forecast_media_12m_corridos(serie, h)
+
+    return cached_forecast(nome, serie, h, produzir)
 
 
 def _hw_sazonal(serie: np.ndarray, h: int) -> np.ndarray:
-    if not STATSMODELS_OK or len(serie) < 24:
-        return forecast_media_12m_corridos(serie, h)
-    try:
-        model = ExponentialSmoothing(
-            serie.astype(float), trend="add", seasonal="add", seasonal_periods=12
-        )
-        fit = model.fit(optimized=True)
-        return _garantir_finito(fit.forecast(h))
-    except Exception:
-        return forecast_holt(serie, h)
+    def produzir() -> np.ndarray:
+        if not STATSMODELS_OK or len(serie) < 24:
+            return forecast_media_12m_corridos(serie, h)
+        try:
+            model = ExponentialSmoothing(
+                serie.astype(float), trend="add", seasonal="add", seasonal_periods=12
+            )
+            fit = cached_fit("holt_winters", serie, lambda: model.fit(optimized=True))
+            return _garantir_finito(fit.forecast(h))
+        except Exception:
+            return forecast_holt(serie, h)
+
+    return cached_forecast("holt_winters", serie, h, produzir)
 
 
 def forecast_theta(serie: np.ndarray, h: int) -> np.ndarray:
-    if not STATSMODELS_OK or len(serie) < 4:
-        return forecast_media_12m_corridos(serie, h)
-    try:
-        mod = ThetaModel(serie.astype(float), period=12)
-        res = mod.fit()
-        return _garantir_finito(res.forecast(h))
-    except Exception:
-        return forecast_media_12m_corridos(serie, h)
+    def produzir() -> np.ndarray:
+        if not STATSMODELS_OK or len(serie) < 4:
+            return forecast_media_12m_corridos(serie, h)
+        try:
+            mod = ThetaModel(serie.astype(float), period=12)
+            res = cached_fit("theta", serie, mod.fit)
+            return _garantir_finito(res.forecast(h))
+        except Exception:
+            return forecast_media_12m_corridos(serie, h)
+
+    return cached_forecast("theta", serie, h, produzir)
 
 
 Order3 = Tuple[int, int, int]
@@ -192,6 +206,7 @@ def selecionar_ordem_sarima(
     y = serie.astype(float)
     best_aic = float("inf")
     best: Tuple[Order3, Seasonal4] | None = None
+    best_res = None
     t0 = time.time()
     for order, sorder in _SARIMA_GRID:
         if time.time() - t0 > params.timeout_fit_modelo_seg:
@@ -210,12 +225,15 @@ def selecionar_ordem_sarima(
             if res.aic < best_aic:
                 best_aic = res.aic
                 best = (order, sorder)
+                best_res = res
         except Exception:
             continue
     if c:
         c.sarima_tentado = True
         if best:
             c.sarima_order, c.sarima_seasonal = best[0], best[1]
+            c.sarima_fitted = best_res
+            c.sarima_fit_bytes = y.tobytes()
     if best:
         return best[0], best[1]
     return None, None
@@ -231,6 +249,15 @@ def forecast_sarima_auto(
     order, sorder = selecionar_ordem_sarima(serie, p, ctx)
     if order is None or sorder is None:
         return forecast_media_12m_corridos(serie, h)
+    chave = serie.astype(float).tobytes()
+    if (
+        ctx is not None
+        and ctx.sarima_fitted is not None
+        and ctx.sarima_fit_bytes == chave
+        and ctx.sarima_order == order
+        and ctx.sarima_seasonal == sorder
+    ):
+        return _garantir_finito(np.asarray(ctx.sarima_fitted.forecast(h), dtype=float))
     try:
         mod = SARIMAX(
             serie.astype(float),
@@ -240,6 +267,9 @@ def forecast_sarima_auto(
             enforce_invertibility=False,
         )
         res = mod.fit(disp=False, maxiter=_SARIMA_MAXITER)
+        if ctx is not None:
+            ctx.sarima_fitted = res
+            ctx.sarima_fit_bytes = chave
         return _garantir_finito(res.forecast(h))
     except Exception:
         return forecast_media_12m_corridos(serie, h)
