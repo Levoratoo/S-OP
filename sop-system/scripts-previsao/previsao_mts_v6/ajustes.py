@@ -9,7 +9,7 @@ import numpy as np
 from .metricas import vies, wmape
 from .params import ParametrosPrevisaoV6
 from .mes_calendario import parse_mes_alvo_to_iso
-from .preparo import SerieSkuPreparada
+from .preparo import SerieSkuPreparada, idade_meses_desde_primeira_venda
 from .sazonalidade import distribuir_total_com_indices
 
 
@@ -30,6 +30,37 @@ def nivel_mensal_novo_ponderado(serie: np.ndarray, params: ParametrosPrevisaoV6)
     return w * media_recente + (1.0 - w) * media_geral
 
 
+def total_12m_item_novo(
+    prep: SerieSkuPreparada,
+    nivel_mensal: float,
+    horizonte: int,
+    params: ParametrosPrevisaoV6,
+) -> float:
+    """
+    Total 12M para SKU novo conforme `regra_item_novo`:
+    - nivel_recente: nível × horizonte (sazonalidade depois);
+    - repete_realizado: soma realizada desde 1ª venda até o último mês fechado;
+    - rampa: nível × horizonte × min(1, idade/ meses_rampa_novo).
+    Com repete_realizado, após `meses_min_nivel_novo` meses **com venda** usa nivel_recente.
+    """
+    regra = (params.regra_item_novo or "repete_realizado").strip().lower()
+    orig = prep.valores_originais
+    realizado = float(np.sum(orig))
+    meses_cv = int(prep.meses_com_venda)
+
+    if regra == "repete_realizado":
+        if meses_cv < params.meses_min_nivel_novo:
+            return max(0.0, realizado)
+        return max(0.0, nivel_mensal * horizonte)
+
+    if regra == "rampa":
+        idade = idade_meses_desde_primeira_venda(orig)
+        fator = min(1.0, idade / max(1, params.meses_rampa_novo))
+        return max(0.0, nivel_mensal * horizonte * fator)
+
+    return max(0.0, nivel_mensal * horizonte)
+
+
 def previsao_novos(
     prep: SerieSkuPreparada,
     indices: np.ndarray,
@@ -38,16 +69,13 @@ def previsao_novos(
     analogo_nivel_mensal: float | None = None,
     params: ParametrosPrevisaoV6 | None = None,
 ) -> Tuple[np.ndarray, List[str]]:
-    """
-    Nível mensal = média desde a 1ª venda (com zeros), distribuído pela sazonalidade da marca.
-    Sem anualização (%); total 12M ≈ nível × 12 se índices média=1.
-    """
+    """Distribui o total 12M pela sazonalidade da marca (índices)."""
     flags = ["REVISAR_CONSENSO", "ITEM_NOVO"]
     p = params or ParametrosPrevisaoV6()
     nivel = analogo_nivel_mensal
     if nivel is None:
         nivel = nivel_mensal_novo_ponderado(prep.valores_originais, p)
-    total = max(0.0, nivel * horizonte)
+    total = total_12m_item_novo(prep, nivel, horizonte, p)
     out = distribuir_total_com_indices(total, indices, mes_inicio_calendario, horizonte)
     return out, flags
 
@@ -144,11 +172,11 @@ def faixas_p10_p90(previsao: np.ndarray, confianca: str) -> Tuple[np.ndarray, np
     return p10, p90
 
 
-def tratar_inativo(horizonte: int) -> np.ndarray:
-    return np.zeros(horizonte, dtype=float)
-
-
 def aplicar_correcao_vies_vetor(prev: np.ndarray, frac: float) -> np.ndarray:
     if frac == 0:
         return prev
     return np.maximum(0.0, prev * (1.0 + frac))
+
+
+def tratar_inativo(horizonte: int) -> np.ndarray:
+    return np.zeros(horizonte, dtype=float)

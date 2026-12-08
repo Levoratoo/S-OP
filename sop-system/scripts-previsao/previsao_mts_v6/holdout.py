@@ -8,8 +8,8 @@ from typing import Dict, List, Optional, Tuple
 import numpy as np
 
 from .de_para import construir_mapa_v6
-from .metricas import vies, wmape
-from .modelos import lista_modelos
+from .metricas import vies, wmape, wmape_total12_media_simples, wmape_total12_portfolio
+from .modelos import lista_modelos, prever_por_modelo
 from .params import ParametrosPrevisaoV6
 from .pipeline import construir_contexto_sazonalidade, mes_inicio_previsao, processar_sku
 from .preparo import (
@@ -58,16 +58,15 @@ def _truncar_prep(prep: SerieSkuPreparada, ate_rotulo: str) -> Tuple[Optional[Se
         cv2=prep.cv2,
         hist_12m=hist,
         hist_12m_real=hist,
-        meses_com_venda=prep.meses_com_venda,
+        meses_com_venda=int(np.sum(orig_t > 0)),
         de_para_bloqueado=prep.de_para_bloqueado,
     )
     return trunc, actual, fut_rot
 
 
-def _naive_prev(prep: SerieSkuPreparada, horizonte: int = 12) -> np.ndarray:
-    s = prep.valores_originais
-    nivel = float(np.mean(s[-min(12, len(s)) :])) if len(s) else 0.0
-    return np.full(horizonte, nivel)
+def _naive_sazonal_prev(prep: SerieSkuPreparada, modelos, horizonte: int = 12) -> np.ndarray:
+    naive = next((m for m in modelos if m.nome == "naive_sazonal"), modelos[0])
+    return prever_por_modelo(prep.valores, naive, horizonte)
 
 
 def _media_12m_prev(prep: SerieSkuPreparada, horizonte: int = 12) -> np.ndarray:
@@ -75,10 +74,6 @@ def _media_12m_prev(prep: SerieSkuPreparada, horizonte: int = 12) -> np.ndarray:
         np.sum(prep.valores_originais)
     )
     return np.full(horizonte, total / horizonte)
-
-
-def _wmape_total12(actual: np.ndarray, pred: np.ndarray) -> float | None:
-    return wmape([float(np.sum(actual))], [float(np.sum(pred))])
 
 
 def avaliar_holdout(
@@ -107,7 +102,12 @@ def avaliar_holdout(
     p_me_m: List[float] = []
     p_of_m: List[float] = []
     r_of_m: List[float] = []
-    t12: Dict[str, List[float]] = {"v6": [], "naive": [], "media12": [], "oficial": []}
+    t_real: List[float] = []
+    t_v6: List[float] = []
+    t_na: List[float] = []
+    t_me: List[float] = []
+    t_of_r: List[float] = []
+    t_of_p: List[float] = []
     n_skus = 0
 
     for prep in series:
@@ -119,7 +119,7 @@ def avaliar_holdout(
         prev_v6, _, _, _, _, _ = processar_sku(
             trunc, modelos, params, indices_marca, indices_carteira, mes0, oficial_map, None
         )
-        prev_n = _naive_prev(trunc)
+        prev_n = _naive_sazonal_prev(trunc, modelos)
         prev_m = _media_12m_prev(trunc)
 
         for i in range(12):
@@ -132,31 +132,45 @@ def avaliar_holdout(
                 r_of_m.append(float(actual[i]))
                 p_of_m.append(float(o))
 
-        for key, pv in (("v6", prev_v6), ("naive", prev_n), ("media12", prev_m)):
-            wt = _wmape_total12(actual, pv)
-            if wt is not None:
-                t12[key].append(wt)
+        real12 = float(np.sum(actual))
+        if real12 > 0:
+            t_real.append(real12)
+            t_v6.append(float(np.sum(prev_v6)))
+            t_na.append(float(np.sum(prev_n)))
+            t_me.append(float(np.sum(prev_m)))
 
         of_vec = np.array([oficial_map.get(r) for r in fut_rot], dtype=float)
         mask = np.isfinite(of_vec)
         if mask.sum() >= 1:
-            wt_o = _wmape_total12(actual[mask], of_vec[mask])
-            if wt_o is not None:
-                t12["oficial"].append(wt_o)
+            tr = float(np.sum(actual[mask]))
+            tp = float(np.sum(of_vec[mask]))
+            if tr > 0:
+                t_of_r.append(tr)
+                t_of_p.append(tp)
 
-    def mean(xs: List[float]) -> float | None:
-        return float(np.mean(xs)) if xs else None
+    port_v6 = wmape_total12_portfolio(t_real, t_v6)
+    port_na = wmape_total12_portfolio(t_real, t_na)
+    port_me = wmape_total12_portfolio(t_real, t_me)
+    leg_v6 = wmape_total12_media_simples(t_real, t_v6)
+    leg_na = wmape_total12_media_simples(t_real, t_na)
+
+    port_of = wmape_total12_portfolio(t_of_r, t_of_p)
 
     return {
         "mes_treino_fim": fim,
         "skus_avaliados": n_skus,
         "wmape_mensal_v6": wmape(reals_m, p_v6_m),
         "vies_mensal_v6": vies(p_v6_m, reals_m),
-        "wmape_total12_v6": mean(t12["v6"]),
-        "wmape_mensal_naive": wmape(reals_m, p_na_m),
-        "wmape_total12_naive": mean(t12["naive"]),
+        "wmape_total12_v6": port_v6,
+        "wmape_total12_v6_media_simples": leg_v6,
+        "wmape_mensal_naive_sazonal": wmape(reals_m, p_na_m),
+        "wmape_total12_naive_sazonal": port_na,
+        "wmape_total12_naive_sazonal_media_simples": leg_na,
         "wmape_mensal_media12": wmape(reals_m, p_me_m),
-        "wmape_total12_media12": mean(t12["media12"]),
+        "wmape_total12_media12": port_me,
         "wmape_mensal_oficial": wmape(r_of_m, p_of_m) if r_of_m else None,
-        "wmape_total12_oficial": mean(t12["oficial"]),
+        "wmape_total12_oficial": port_of,
+        # aliases legados (compare antigo)
+        "wmape_mensal_naive": wmape(reals_m, p_na_m),
+        "wmape_total12_naive": port_na,
     }

@@ -12,6 +12,7 @@ from .metricas import vies, wmape
 from .modelo_ctx import ModelFitContext, reset_model_fit_context, set_model_fit_context
 from .modelos import MODELOS_TENDENCIA, ModeloInfo, modelos_para_padrao, prever_por_modelo, selecionar_ordem_sarima
 from .params import ParametrosPrevisaoV6
+from .nivel_forma import nomes_candidatos_nivel, selecionar_nivel_e_forma
 from .preparo import PadraoDemanda, SerieSkuPreparada, winsorizar_iqr
 
 
@@ -287,8 +288,51 @@ def selecionar_modelo_sku(
                 [],
             ),
         ]
+        forma_nome = escolhido_nome
+        forma_prev = escolhido_prev
+
+        def _forma_fn() -> ForecastFn:
+            if forma_nome == "ensemble_top3":
+                return fn_ensemble
+            md = next((m for m in candidatos if m.nome == forma_nome), naive_info)
+            return _fn(md)
+
         benchmarks.sort(key=lambda x: x[1])
-        escolhido_nome, _, escolhido_prev, escolhido_w, escolhido_v, escolhido_erros = benchmarks[0]
+        bench_nome, _, bench_prev, bench_w, bench_v, bench_erros = benchmarks[0]
+
+        if len(real) >= params.meses_min_nivel_total:
+            nivel_cands: List[Tuple[str, ForecastFn]] = []
+            for m in candidatos:
+                if m.nome in nomes_candidatos_nivel():
+                    nivel_cands.append((m.nome, _fn(m)))
+            modelo_nf, prev_nf = selecionar_nivel_e_forma(
+                treino_win,
+                real,
+                forma_prev,
+                forma_nome,
+                _forma_fn(),
+                nivel_cands,
+                fn_ensemble if ok_e and w_e is not None else None,
+                fn_media,
+                escolhido_w,
+                params,
+            )
+            return SelecaoSku(
+                modelo=modelo_nf,
+                previsao=prev_nf,
+                wmape=escolhido_w,
+                vies=escolhido_v,
+                sem_base_teste=False,
+                diagnostico=diag,
+                erros_backtest=escolhido_erros,
+                ensemble_pesos=escolhido_pesos,
+            )
+
+        escolhido_nome = bench_nome
+        escolhido_prev = bench_prev
+        escolhido_w = bench_w
+        escolhido_v = bench_v
+        escolhido_erros = bench_erros
 
         return SelecaoSku(
             modelo=escolhido_nome,

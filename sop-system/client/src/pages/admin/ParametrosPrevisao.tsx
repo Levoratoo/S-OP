@@ -13,6 +13,8 @@ type ParamForm = {
   lag_previsao_oficial: number;
   meses_item_novo: number;
   meses_inativo_sem_venda: number;
+  regra_item_novo: string;
+  meses_min_nivel_novo: number;
   limite_correcao_vies_pct: number;
   peso_vies_selecao: number;
 };
@@ -23,6 +25,8 @@ const DEFAULT_FORM: ParamForm = {
   lag_previsao_oficial: 0,
   meses_item_novo: 6,
   meses_inativo_sem_venda: 6,
+  regra_item_novo: "repete_realizado",
+  meses_min_nivel_novo: 3,
   limite_correcao_vies_pct: 15,
   peso_vies_selecao: 0.15,
 };
@@ -55,6 +59,8 @@ export default function ParametrosPrevisao() {
       lag_previsao_oficial: Number(data.lag_previsao_oficial ?? prev.lag_previsao_oficial),
       meses_item_novo: Number(data.meses_item_novo ?? prev.meses_item_novo),
       meses_inativo_sem_venda: Number(data.meses_inativo_sem_venda ?? prev.meses_inativo_sem_venda),
+      regra_item_novo: String(data.regra_item_novo ?? prev.regra_item_novo),
+      meses_min_nivel_novo: Number(data.meses_min_nivel_novo ?? prev.meses_min_nivel_novo),
       limite_correcao_vies_pct: Number(data.limite_correcao_vies_pct ?? prev.limite_correcao_vies_pct),
       peso_vies_selecao: Number(data.peso_vies_selecao ?? prev.peso_vies_selecao),
     }));
@@ -122,6 +128,20 @@ export default function ParametrosPrevisao() {
               {numField("lag_previsao_oficial", "Lag previsão oficial (meses)", "1")}
               {numField("meses_item_novo", "Meses SKU novo", "1")}
               {numField("meses_inativo_sem_venda", "Meses inativo sem venda", "1")}
+              <div className="space-y-1">
+                <Label htmlFor="regra_item_novo">Regra item novo (total 12M)</Label>
+                <select
+                  id="regra_item_novo"
+                  className="flex h-9 w-full rounded-md border border-input bg-transparent px-3 text-sm"
+                  value={form.regra_item_novo}
+                  onChange={e => setForm(f => ({ ...f, regra_item_novo: e.target.value }))}
+                >
+                  <option value="repete_realizado">Repete realizado (sem ×12)</option>
+                  <option value="nivel_recente">Nível recente × 12</option>
+                  <option value="rampa">Rampa (6 meses)</option>
+                </select>
+              </div>
+              {numField("meses_min_nivel_novo", "Meses com venda p/ nível recente", "1")}
               {numField("limite_correcao_vies_pct", "Limite correção viés (%)", "1")}
               {numField("peso_vies_selecao", "Peso |viés| na seleção")}
               <div className="sm:col-span-2">

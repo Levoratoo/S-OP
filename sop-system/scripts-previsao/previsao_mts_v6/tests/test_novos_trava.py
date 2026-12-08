@@ -21,7 +21,7 @@ def test_novo_rampa_estavel_nao_bate_2x():
         hist_12m=float(np.sum(vals)),
         hist_12m_real=float(np.sum(vals)),
     )
-    params = ParametrosPrevisaoV6()
+    params = ParametrosPrevisaoV6(regra_item_novo="nivel_recente")
     base = hist_base_trava(prep, params)
     prev, _ = previsao_novos(prep, indices_uniformes(), 1, 12, params=params)
     tr = aplicar_travas_pos_selecao(prev, base, params)

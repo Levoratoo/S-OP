@@ -30,7 +30,11 @@ class ParametrosPrevisaoV6:
     # Ciclo de vida
     meses_item_novo: int = 6
     meses_inativo_sem_venda: int = 6
-      # Modelos avançados
+    regra_item_novo: str = "repete_realizado"
+    meses_min_nivel_novo: int = 3
+    meses_rampa_novo: int = 6
+    meses_min_nivel_total: int = 24
+    # Modelos avançados
     meses_min_ets_sarima: int = 24
     meses_min_sarima: int = 36
     timeout_fit_modelo_seg: float = 5.0

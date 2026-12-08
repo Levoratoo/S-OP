@@ -18,7 +18,8 @@ Motor estatístico mensal por SKU para o S&OP Printbag. A v5.2 permanece o padr�
 |--------|--------|
 | `preparo.py` | Série por SKU, outliers IQR, ciclo de vida, Syntetos-Boylan, ABC |
 | `modelos.py` | Benchmarks, intermitentes, Theta, HW, SARIMA; LightGBM opcional desligado |
-| `backtest.py` | Rolling origin, WMAPE, seleção vs naive, ensemble top-3 |
+| `backtest.py` | Rolling origin, seleção mensal; ≥24m: NÍVEL (total 12M) + FORMA (curva) |
+| `nivel_forma.py` | Backtest de total 12M (origens móveis), shrinkage e escala da curva |
 | `travas.py` | Descarte 0,3×–3× e cap total 0,5×–2× do hist 12M |
 | `ajustes.py` | Oficial, viés, itens novos, P10–P90 |
 | `saida.py` | Excel ≤3 abas + JSON para o banco |
@@ -59,7 +60,19 @@ python -m previsao_mts_v6.compare \
   --params ./previsao_v6_params.json
 ```
 
-Métricas impressas: WMAPE mensal, viés mensal e WMAPE do total 12M por SKU (v6, naive, média 12M e oficial).
+Métricas (aceite): WMAPE mensal, viés, WMAPE do **total 12M portfolio**  
+`Σ_sku |Σ12 prev − Σ12 real| / Σ_sku Σ12 real` (naive = **sazonal**).  
+Também: média 12M, oficial (quando houver) e `wmape_total12_*_media_simples` (legado).
+
+### Itens novos (`regra_item_novo`, padrão `repete_realizado`)
+
+| Valor | Total 12M |
+|-------|-----------|
+| `repete_realizado` | Soma realizada desde a 1ª venda (sem anualizar); após `meses_min_nivel_novo` meses **com venda**, usa nível×12 |
+| `nivel_recente` | Nível ponderado × 12 + sazonalidade da marca |
+| `rampa` | Nível × 12 × min(1, idade/`meses_rampa_novo`) |
+
+Todos recebem flag `REVISAR_CONSENSO`. Ajustável em `/admin/parametros-previsao`.
 
 ## Parâmetros
 

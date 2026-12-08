@@ -8,7 +8,8 @@ import numpy as np
 
 from .ajustes import nivel_mensal_novo_ponderado
 from .params import ParametrosPrevisaoV6
-from .preparo import SerieSkuPreparada, idade_meses_desde_primeira_venda
+from .ajustes import total_12m_item_novo
+from .preparo import CicloVida, SerieSkuPreparada, idade_meses_desde_primeira_venda
 
 
 @dataclass
@@ -110,10 +111,13 @@ def garantir_travas_finais(prev: np.ndarray, hist12_real: float, params: Paramet
 
 
 def hist_base_trava(prep: SerieSkuPreparada, params: ParametrosPrevisaoV6) -> float:
-    """Base das travas finais (12M real ou anualizado se série < 12 meses)."""
+    """Base das travas finais (12M real ou total novo conforme regra_item_novo)."""
     orig = prep.valores_originais
     idade = idade_meses_desde_primeira_venda(orig)
     if idade >= 12:
         return prep.hist_12m_real
+    if prep.ciclo_vida == CicloVida.NOVO:
+        nivel = nivel_mensal_novo_ponderado(orig, params)
+        return max(0.0, total_12m_item_novo(prep, nivel, 12, params))
     nivel = nivel_mensal_novo_ponderado(orig, params)
     return max(0.0, nivel * 12.0)
