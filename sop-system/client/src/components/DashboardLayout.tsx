@@ -46,6 +46,7 @@ const ROUTE_CHUNK_PREFETCH: Record<string, () => Promise<unknown>> = {
   "/cadastros/importacao-base": () =>
     import("@/pages/cadastros/ImportacaoDadosSistema"),
   "/admin/usuarios": () => import("@/pages/admin/GerenciamentoUsuarios"),
+  "/admin/parametros-previsao": () => import("@/pages/admin/ParametrosPrevisao"),
   "/ajuda": () => import("@/pages/Ajuda"),
 };
 
@@ -293,6 +294,12 @@ const menuItems: MenuItem[] = [
         path: "/admin/permissoes",
         icon: Shield,
         tourId: "nav-admin-permissoes",
+      },
+      {
+        label: "Parametros previsao v6",
+        path: "/admin/parametros-previsao",
+        icon: Settings,
+        tourId: "nav-admin-parametros-previsao",
       },
     ],
   },

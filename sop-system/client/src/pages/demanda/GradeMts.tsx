@@ -10,7 +10,6 @@ import { cn } from "@/lib/utils";
 import {
   chaveMes,
   colunasGradeMts,
-  faixaPvVsRe,
   mesesFuturosGrade,
   mesesPassadosGrade,
   periodoAnoContraAno,
@@ -30,7 +29,7 @@ const DESC = gradeDescricao;
 const YOY = gradeAno;
 
 const AJUDA_EXCECAO =
-  "Exceção se, em algum mês passado, |realizado ÷ previsto − 1| passar da faixa. Previsto é a foto congelada; sem foto, a previsão do ciclo mais recente que cobria o mês; sem esse ciclo, a estatística do job mais recente. Sem base, o mês fica de fora. Previsto 0 com realizado maior que 0 é exceção. Os dois em 0 não são.";
+  "Exceção se, em algum mês passado, |realizado ÷ previsto − 1| passar da faixa. Previsto é a foto do ciclo congelado; sem foto, o histórico importado da previsão final do mês; sem esse histórico, o ciclo ou o job que cobria o mês. Sem base, o mês fica de fora. Previsto 0 com realizado maior que 0 é exceção. Os dois em 0 não são.";
 
 type Item = {
   id: number;
@@ -40,7 +39,7 @@ type Item = {
 } & Record<string, unknown>;
 
 type Realizado = Record<string, Record<number, number[]>>;
-type CelulaPrevisto = { valor: number; origem: "foto" | "ciclo" | "job"; rotulo: string };
+type CelulaPrevisto = { valor: number; origem: "foto" | "historico" | "ciclo" | "job"; rotulo: string };
 type Previsto = Record<string, Record<string, CelulaPrevisto>>;
 type MesesComFoto = Record<string, { rotulo: string }>;
 
@@ -84,6 +83,7 @@ export function GradeMts({
   realizado,
   previsto,
   mesesComFoto,
+  ultimoFechado,
   descricaoDe,
   somenteLeitura,
   revisarExcecoes,
@@ -96,13 +96,16 @@ export function GradeMts({
   realizado?: Realizado;
   previsto?: Previsto;
   mesesComFoto?: MesesComFoto;
+  ultimoFechado?: { ano: number; mes: number } | null;
   descricaoDe: (item: Item) => string;
   somenteLeitura: boolean;
   revisarExcecoes?: boolean;
   onEdit: (itemId: number, key: (typeof MES_KEYS)[number], raw: string) => void;
 }) {
   const periodo = periodoAnoContraAno(anoInicio, mesInicio);
-  const passados = mesesPassadosGrade(anoInicio, mesInicio);
+  const passados = ultimoFechado
+    ? mesesPassadosGrade(ultimoFechado.ano, ultimoFechado.mes)
+    : mesesPassadosGrade(anoInicio, mesInicio);
   const futuros = mesesFuturosGrade(anoInicio, mesInicio);
   const fotos = mesesComFoto ?? {};
   const colSpan = colunasGradeMts(anoInicio, mesInicio).length;
@@ -110,7 +113,7 @@ export function GradeMts({
   const [soExcecoes, setSoExcecoes] = useState(false);
   const faixaAplicada = Math.min(200, Math.max(1, Number.isFinite(faixa) ? faixa : 30));
 
-  const baseDoMes = (sku: string, chave: string): { valor: number; origem: "foto" | "ciclo" | "job"; rotulo: string } | null => {
+  const baseDoMes = (sku: string, chave: string): CelulaPrevisto | null => {
     const celula = previsto?.[sku]?.[chave];
     if (celula) return celula;
     const foto = fotos[chave];
@@ -294,15 +297,13 @@ export function GradeMts({
                     const base = baseDoMes(sku, chave);
                     const prev = base ? base.valor : null;
                     const aderencia = pvVsRe(real, prev);
-                    const faixa = faixaPvVsRe(aderencia);
+                    const variacao = aderencia == null ? null : aderencia - 100;
                     const cor =
-                      faixa === "verde"
-                        ? "text-emerald-700"
-                        : faixa === "amarelo"
-                          ? "text-amber-700"
-                          : faixa === "vermelho"
-                            ? "text-red-700"
-                            : "text-muted-foreground";
+                      variacao == null
+                        ? "text-muted-foreground"
+                        : variacao >= 0
+                          ? "text-emerald-700"
+                          : "text-red-700";
                     return (
                       <Fragment key={chave}>
                         <TableCell className="border-l p-1 text-right tabular-nums">{real ? formatNum(real) : "·"}</TableCell>
@@ -315,8 +316,10 @@ export function GradeMts({
                         >
                           {base ? formatNum(base.valor) : "—"}
                         </TableCell>
-                        <TableCell className={`p-1 text-right tabular-nums ${cor}`} title="Realizado ÷ previsto × 100">
-                          {aderencia == null ? "—" : `${aderencia.toLocaleString("pt-BR", { maximumFractionDigits: 0 })}%`}
+                        <TableCell className={`p-1 text-right tabular-nums ${cor}`} title="Realizado ÷ previsto − 1">
+                          {variacao == null
+                            ? "–"
+                            : `${variacao > 0 ? "+" : ""}${variacao.toLocaleString("pt-BR", { maximumFractionDigits: 1, minimumFractionDigits: 1 })}%`}
                         </TableCell>
                       </Fragment>
                     );

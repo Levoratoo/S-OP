@@ -10,6 +10,13 @@ import {
 } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import {
@@ -137,6 +144,9 @@ export default function PrevisaoPython() {
   const [previstoFile, setPrevistoFile] = useState<File | null>(null);
   const [clientesFile, setClientesFile] = useState<File | null>(null);
   const [selectedJobId, setSelectedJobId] = useState<number | null>(null);
+  const [scriptVersion, setScriptVersion] = useState<"v5.2-COMPLETO" | "v6-MTS">(
+    "v5.2-COMPLETO"
+  );
   const detailsRef = useRef<HTMLDivElement | null>(null);
 
   const { data: mesFechado } = trpc.faturamento.mesFechadoCheck.useQuery(undefined, {
@@ -321,7 +331,7 @@ export default function PrevisaoPython() {
         `Faturamento atualizado até ${formatCalendarDate(sync.maxDepois)}. Gerando a previsão…`
       );
       setEtapaGeracao("previsao");
-      const result = await createFromSistemaMutation.mutateAsync({});
+      const result = await createFromSistemaMutation.mutateAsync({ scriptVersion });
       utils.produtos.list.invalidate();
       if (result.sourceSync.avisos?.length) {
         toast.message(`${result.sourceSync.avisos.length} avisos no sync de cadastros`);
@@ -422,9 +432,26 @@ export default function PrevisaoPython() {
             </p>
           </div>
           <div
-            className="flex flex-wrap gap-3"
+            className="flex flex-wrap items-end gap-3"
             data-tour="page-python-gerar-bases"
           >
+            <div className="min-w-[200px]">
+              <Label className="text-xs text-white/70">Motor estatístico</Label>
+              <Select
+                value={scriptVersion}
+                onValueChange={v =>
+                  setScriptVersion(v as "v5.2-COMPLETO" | "v6-MTS")
+                }
+              >
+                <SelectTrigger className="mt-1 border-white/20 bg-white/10 text-white">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="v5.2-COMPLETO">v5.2 (padrão)</SelectItem>
+                  <SelectItem value="v6-MTS">v6 MTS (novo)</SelectItem>
+                </SelectContent>
+              </Select>
+            </div>
             <Button
               size="lg"
               variant="default"
@@ -480,7 +507,8 @@ export default function PrevisaoPython() {
             <Database className="h-4 w-4 text-sky-300" /> Bases consolidadas
           </span>
           <span className="flex items-center gap-2">
-            <Play className="h-4 w-4 text-amber-300" /> Estatística v5.2
+            <Play className="h-4 w-4 text-amber-300" />{" "}
+            {scriptVersion === "v6-MTS" ? "Estatística v6" : "Estatística v5.2"}
           </span>
         </div>
       </section>

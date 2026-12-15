@@ -12,7 +12,9 @@ import {
   mesesPassadosGrade,
   periodoAnoContraAno,
   pvVsRe,
+  deduplicarMtsJitoPorSku,
   resolverPrevistoMes,
+  somarPrevistoHistorico,
   serieEstatisticaDeLinhas,
   skuDaPrevisaoJob,
   somaPeriodo,
@@ -21,6 +23,48 @@ import {
 } from "@shared/grade-colab";
 
 describe("grade MTS", () => {
+  it("deixa uma linha por SKU e não soma a duplicata", () => {
+    const linhas = [
+      { id: 2, sku: "80.01.000372", planoColab: "JITO", qtde: 100 },
+      { id: 1, sku: "80.01.000372", planoColab: "MTS", qtde: 100 },
+      { id: 4, sku: "80.01.000809", planoColab: "MTS", qtde: 40 },
+      { id: 3, sku: "80.01.000809", planoColab: "MTS", qtde: 40 },
+      { id: 5, sku: "CRM-1", planoColab: "CRM", qtde: 7 },
+    ];
+    const antes = linhas.filter(item => item.planoColab !== "CRM").reduce((soma, item) => soma + item.qtde, 0);
+    const unicos = deduplicarMtsJitoPorSku(linhas);
+    const skus = unicos.filter(item => item.planoColab !== "CRM").map(item => item.sku);
+    expect(skus).toEqual(["80.01.000372", "80.01.000809"]);
+    expect(unicos.find(item => item.sku === "80.01.000372")?.planoColab).toBe("MTS");
+    expect(unicos.find(item => item.sku === "80.01.000372")?.id).toBe(1);
+    const depois = unicos.filter(item => item.planoColab !== "CRM").reduce((soma, item) => soma + item.qtde, 0);
+    expect(antes).toBe(280);
+    expect(depois).toBe(140);
+    expect(unicos.some(item => item.planoColab === "CRM")).toBe(true);
+  });
+
+  it("soma o previsto histórico no SKU vigente e prefere a fonte oficial", () => {
+    const mapa = somarPrevistoHistorico([
+      { sku: "80.01.000372", chave: "2026-11", qtd: 10, fonte: "outra" },
+      { sku: "80.01.000372", chave: "2026-11", qtd: 4, fonte: "seed_tml_rateado" },
+      { sku: "80.01.000372", chave: "2026-11", qtd: 6, fonte: "seed_tml_rateado" },
+      { sku: "80.01.000809", chave: "2026-10", qtd: 3, fonte: "legado" },
+    ]);
+    expect(mapa["80.01.000372"]["2026-11"]).toBe(10);
+    expect(mapa["80.01.000809"]["2026-10"]).toBe(3);
+  });
+
+  it("usa o histórico quando o mês não tem foto congelada", () => {
+    const celula = resolverPrevistoMes({
+      sku: "80.01.000372",
+      foto: null,
+      historico: { porSku: { "80.01.000372": 34 } },
+      ciclo: null,
+      jobs: [{ jobId: 9, porSku: { "80.01.000372": 1 } }],
+    });
+    expect(celula).toMatchObject({ valor: 34, origem: "historico" });
+  });
+
   it("compara janeiro até o mês do ciclo, no ano do ciclo e no anterior", () => {
     const periodo = periodoAnoContraAno(2026, 11);
     expect(periodo.rotuloAtual).toBe("jan–nov/26");
