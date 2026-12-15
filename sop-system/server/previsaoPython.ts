@@ -864,12 +864,28 @@ async function runJob(jobId: number) {
       .then(() => true)
       .catch(() => false);
 
+    let v6HorizonteMsg = "";
     if (!timedOut && exitCode === 0 && outputExists) {
       if (isV6) {
         try {
           const jsonPath = jsonPathForJob(effectiveWorkdir, outputName);
           await persistPrevisaoV6FromJson(jobId, jsonPath);
           writeLog(`[job ${jobId}] Resultados v6 persistidos no banco.`);
+          try {
+            const meta = JSON.parse(await fs.readFile(jsonPath, "utf8")) as {
+              job_meta?: {
+                horizonte_label?: string;
+                ultimo_mes_fechado?: string;
+              };
+            };
+            const horizonte = meta.job_meta?.horizonte_label;
+            const competencia = meta.job_meta?.ultimo_mes_fechado;
+            if (horizonte) {
+              v6HorizonteMsg = `Horizonte: ${horizonte}. Competência dos dados: ${competencia ?? "—"}.`;
+            }
+          } catch {
+            v6HorizonteMsg = "";
+          }
         } catch (persistErr) {
           const msg = persistErr instanceof Error ? persistErr.message : String(persistErr);
           writeLog(`[job ${jobId}] Falha ao persistir v6 no banco: ${msg}`);
@@ -889,7 +905,9 @@ async function runJob(jobId: number) {
         finishedAt: new Date(),
         exitCode,
         outputFileName: outputName,
-        message: "Execucao concluida com sucesso.",
+        message: v6HorizonteMsg
+          ? `Execucao concluida. ${v6HorizonteMsg}`
+          : "Execucao concluida com sucesso.",
       });
       writeLog(`[job ${jobId}] Finalizado com sucesso.`);
     } else {

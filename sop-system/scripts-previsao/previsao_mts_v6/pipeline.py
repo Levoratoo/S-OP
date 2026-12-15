@@ -17,7 +17,7 @@ from .ajustes import (
 )
 from .backtest import SelecaoSku, selecionar_modelo_sku
 from .nivel_forma import escalar_curva_para_total
-from .modelos import ModeloInfo
+from .modelos import ModeloInfo, prever_por_modelo
 from .params import ParametrosPrevisaoV6
 from .preparo import CicloVida, SerieSkuPreparada, parse_mes_rotulo, rotulo_mes_pt
 from .saida import LinhaResumoSku
@@ -62,6 +62,51 @@ def mes_inicio_previsao(ultimo_fechado: str) -> Tuple[int, int, List[str]]:
     return ano, mes, futuros
 
 
+def _prever_rotulo(
+    nome: str,
+    serie: np.ndarray,
+    horizonte: int,
+    modelos: List[ModeloInfo],
+    pesos: Dict[str, float],
+) -> np.ndarray:
+    if nome == "ensemble_top3" and pesos:
+        acc = np.zeros(horizonte)
+        for nome_m, peso in pesos.items():
+            md = next(m for m in modelos if m.nome == nome_m)
+            acc += peso * prever_por_modelo(serie, md, horizonte)
+        return acc
+    md = next((m for m in modelos if m.nome == nome), None)
+    if md is None:
+        return np.zeros(horizonte)
+    return prever_por_modelo(serie, md, horizonte)
+
+
+def _saida_com_lacuna(
+    nome: str,
+    prep: SerieSkuPreparada,
+    modelos: List[ModeloInfo],
+    passos: int,
+    pesos: Dict[str, float],
+) -> np.ndarray:
+    """Projeta os meses intermediários e devolve só os 12 meses de saída."""
+    h = 12 + passos
+    if nome.startswith("nivel:") and "+forma:" in nome:
+        corpo = nome[len("nivel:") :]
+        nivel_nome, forma_nome = corpo.split("+forma:", 1)
+        forma = _prever_rotulo(forma_nome, prep.valores, h, modelos, pesos)
+        serie_nivel = (
+            prep.valores_originais
+            if nivel_nome in ("naive_sazonal", "media_12m")
+            else prep.valores
+        )
+        nivel = _prever_rotulo(nivel_nome, serie_nivel, h, modelos, pesos)
+        recorte_forma = np.asarray(forma[passos : passos + 12], dtype=float)
+        total_saida = float(np.sum(nivel[passos : passos + 12]))
+        return escalar_curva_para_total(recorte_forma, total_saida)
+    longo = _prever_rotulo(nome, prep.valores, h, modelos, pesos)
+    return np.asarray(longo[passos : passos + 12], dtype=float)
+
+
 def processar_sku(
     prep: SerieSkuPreparada,
     modelos: List[ModeloInfo],
@@ -71,6 +116,8 @@ def processar_sku(
     mes_inicio_cal: int,
     oficial_map: Mapping[str, float],
     analogo_nivel: Optional[float] = None,
+    *,
+    passos_internos: int = 0,
 ) -> Tuple[np.ndarray, np.ndarray, np.ndarray, LinhaResumoSku, List[dict], List[dict]]:
     flags_base = list(prep.flags)
     hist_real = prep.hist_12m_real
@@ -87,6 +134,7 @@ def processar_sku(
     erros_backtest: List[float] = []
     motivo_extra = ""
     total_nivel: float | None = None
+    pesos_ens: Dict[str, float] = {}
 
     if prep.de_para_bloqueado:
         linha = LinhaResumoSku(
@@ -132,6 +180,7 @@ def processar_sku(
         )
         prev = sel.previsao
         modelo_nome = sel.modelo
+        pesos_ens = dict(sel.ensemble_pesos)
         if modelo_nome.startswith("nivel:"):
             total_nivel = float(np.sum(prev[:12]))
         wmape_bt = sel.wmape
@@ -154,6 +203,15 @@ def processar_sku(
                     "motivo": d.motivo_descarte,
                 }
             )
+
+    if (
+        passos_internos > 0
+        and modelo_nome not in ("zero_inativo", "item_novo", "—")
+    ):
+        prev = _saida_com_lacuna(modelo_nome, prep, modelos, passos_internos, pesos_ens)
+        # O total travado no backtest é o dos 12 meses imediatos. Na saída
+        # deslocada, o nível é a soma dos meses-alvo (calendário real).
+        total_nivel = None
 
     idx_sku = indices_para_sku(prep, indices_marca, indices_carteira)
     prev = aplicar_sazonalidade_se_plana(prev, idx_sku, mes_inicio_cal)

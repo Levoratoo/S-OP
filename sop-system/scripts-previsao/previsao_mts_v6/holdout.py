@@ -11,7 +11,8 @@ from .de_para import construir_mapa_v6
 from .metricas import vies, wmape, wmape_total12_media_simples, wmape_total12_portfolio
 from .modelos import lista_modelos, prever_por_modelo
 from .params import ParametrosPrevisaoV6
-from .pipeline import construir_contexto_sazonalidade, mes_inicio_previsao, processar_sku
+from .horizonte import meses_seguintes
+from .pipeline import construir_contexto_sazonalidade, processar_sku
 from .preparo import (
     SerieSkuPreparada,
     agregar_por_codigo_vigente,
@@ -86,11 +87,16 @@ def avaliar_holdout_agregado(
     params: ParametrosPrevisaoV6,
     erros: Dict[str, str],
     oficial_all: Dict[str, Dict[str, float]],
+    *,
+    passos_internos: int = 0,
 ) -> Dict[str, object]:
     """Prepara e prevê só com dados até `fim`. O realizado dos 12 meses seguintes não entra no treino."""
     treino, futuro = fatiar_agregado_no_corte(agreg, fim)
     series, _ = preparar_series(treino, params, erros)
-    _, mes0, futuros = mes_inicio_previsao(fim)
+    passos = max(0, int(passos_internos))
+    meses_modelo = meses_seguintes(fim, 12 + passos)
+    futuros = meses_modelo[passos : passos + 12]
+    mes0 = parse_mes_rotulo(futuros[0])[1]
     modelos = lista_modelos(params)
     indices_marca, indices_carteira = construir_contexto_sazonalidade(series)
 
@@ -117,10 +123,23 @@ def avaliar_holdout_agregado(
         fut_rot = futuros
         oficial_map = oficial_all.get(prep.codificacao, oficial_all.get(prep.sku, {}))
         prev_v6, _, _, _, _, _ = processar_sku(
-            prep, modelos, params, indices_marca, indices_carteira, mes0, oficial_map, None
+            prep,
+            modelos,
+            params,
+            indices_marca,
+            indices_carteira,
+            mes0,
+            oficial_map,
+            None,
+            passos_internos=passos,
         )
         prev_n = _naive_sazonal_prev(prep, modelos)
         prev_m = _media_12m_prev(prep)
+        if passos:
+            h = 12 + passos
+            naive_info = next(m for m in modelos if m.nome == "naive_sazonal")
+            longo_n = prever_por_modelo(prep.valores_originais, naive_info, h)
+            prev_n = np.asarray(longo_n[passos : passos + 12], dtype=float)
 
         for i in range(12):
             reals_m.append(float(actual[i]))

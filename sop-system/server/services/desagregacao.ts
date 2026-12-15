@@ -547,7 +547,14 @@ async function resolveV6CicloInicio(jobId: number, input: DesagregarInput) {
     );
     try {
       const raw = await fs.readFile(jsonPath, "utf8");
-      const data = JSON.parse(raw) as { job_meta?: { ultimo_mes_fechado?: string } };
+      const data = JSON.parse(raw) as {
+        job_meta?: { ultimo_mes_fechado?: string; horizonte_inicio?: string };
+      };
+      const inicioHorizonte = data.job_meta?.horizonte_inicio;
+      if (inicioHorizonte) {
+        const ini = parseRotuloMesPt(inicioHorizonte);
+        if (ini) return { anoInicio: ini.year, mesInicio: ini.month };
+      }
       const ultimo = data.job_meta?.ultimo_mes_fechado;
       if (ultimo) {
         const ini = cicloInicioAposUltimoFechado(ultimo);
