@@ -56,10 +56,15 @@ def _garantir_finito(arr: np.ndarray, fill: float = 0.0) -> np.ndarray:
 def forecast_naive_sazonal(serie: np.ndarray, h: int) -> np.ndarray:
     if len(serie) == 0:
         return np.zeros(h)
+    # Até 12 passos mantém a regra original. Além disso (saída deslocada com
+    # passos internos), repete o mesmo mês do último ciclo de 12 meses, em vez
+    # de cair na média dos últimos 12 meses.
     ultimo_idx = len(serie) - 1
     out = np.zeros(h, dtype=float)
     for j in range(h):
         ref = ultimo_idx - 12 + (j + 1)
+        if j >= 12 and ref >= len(serie) and len(serie) >= 12:
+            ref = len(serie) - 12 + (j % 12)
         if ref < 0 or ref >= len(serie):
             janela = serie[-min(12, len(serie)) :]
             out[j] = float(np.mean(janela)) if len(janela) else 0.0
