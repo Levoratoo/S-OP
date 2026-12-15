@@ -443,7 +443,22 @@ export type AcceptPendingSkuItem = {
   } | null;
 };
 
-export async function acceptPendingSkusFromFaturamentoBatch(
+// Serializa os aceites em lote neste processo. Cliques repetidos em "Confirmar" chegam
+// como chamadas concorrentes; sem a fila, duas transações tentam inserir o mesmo SKU e
+// uma falha com "Duplicate entry". Com a fila, a segunda enxerga o que a primeira gravou
+// e responde como "já existia" (idempotente).
+let acceptQueue: Promise<unknown> = Promise.resolve();
+
+export function acceptPendingSkusFromFaturamentoBatch(
+  items: string[] | AcceptPendingSkuItem[],
+  opts?: { skipIdentityDePara?: boolean; atomico?: boolean }
+): Promise<AcceptPendingSkusBatchResult> {
+  const run = acceptQueue.then(() => acceptPendingSkusFromFaturamentoBatchUnlocked(items, opts));
+  acceptQueue = run.catch(() => undefined);
+  return run;
+}
+
+async function acceptPendingSkusFromFaturamentoBatchUnlocked(
   items: string[] | AcceptPendingSkuItem[],
   opts?: { skipIdentityDePara?: boolean; atomico?: boolean }
 ): Promise<AcceptPendingSkusBatchResult> {
@@ -560,12 +575,12 @@ export async function acceptPendingSkusFromFaturamentoBatch(
           falhar(cod, `Referência ${skuAntigoRef} não está cadastrada como produto.`);
         } else {
           try {
-            await validateDeParaEdge(ant, cod, accPairs);
+            await validateDeParaEdge(ant, cod, accPairs, tx);
             await tx
               .insert(deParaCodigos)
               .values({ skuAntigo: ant, skuNovo: cod })
               .onDuplicateKeyUpdate({ set: { skuNovo: cod } });
-            await inheritProjetarFromAntigo(ant, cod);
+            await inheritProjetarFromAntigo(ant, cod, tx);
             accPairs.push({ skuAntigo: ant, skuNovo: cod });
             deParaCriado = true;
           } catch (err) {

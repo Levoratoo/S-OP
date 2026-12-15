@@ -99,13 +99,18 @@ export default function Produtos() {
         utils.deParaCodigos.listEnriched.invalidate();
         setSelectedPendingSkus(new Set());
         setAcceptDialogSkus(null);
+        const aceitos = result.criados + result.jaExistiam;
         toast.success(
-          `${result.criados} SKU(s) cadastrados` +
-            (result.deParaCriados ? ` · ${result.deParaCriados} De-Para` : "") +
+          `${aceitos} SKU${aceitos !== 1 ? "s" : ""} aceito${aceitos !== 1 ? "s" : ""}, ` +
+            `${result.deParaCriados} De-Para criado${result.deParaCriados !== 1 ? "s" : ""}` +
             (result.erros.length ? ` · ${result.erros.length} com erro` : "")
         );
       },
-      onError: error => toast.error(error.message),
+      onError: error =>
+        toast.error(
+          `Não foi possível aceitar os SKUs: ${error.message || "erro desconhecido"}. Nada foi gravado; revise e tente de novo.`,
+          { duration: 10000 }
+        ),
     });
 
   const [pendingSkuSearch, setPendingSkuSearch] = useState("");

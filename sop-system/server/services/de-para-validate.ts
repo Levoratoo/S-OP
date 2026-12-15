@@ -3,6 +3,15 @@ import { getDb } from "../db";
 import { deParaCodigos, faturamento, produtos } from "../../drizzle/schema";
 import { buildValidatedDeParaMapDetailed } from "./de-para-map";
 
+type DbConn = NonNullable<Awaited<ReturnType<typeof getDb>>>;
+/**
+ * Executor de consultas: a conexão global ou a transação em andamento.
+ * Dentro de uma transação é obrigatório passar a própria transação; usar a conexão
+ * global pegaria outra conexão do pool, que não enxerga linhas ainda não commitadas
+ * e pode ficar esperando locks da própria transação.
+ */
+export type DbExecutor = DbConn | Parameters<Parameters<DbConn["transaction"]>[0]>[0];
+
 export class DeParaValidationError extends Error {
   constructor(message: string) {
     super(message);
@@ -16,7 +25,7 @@ function salesSinceIso(months: number): string {
   return d.toISOString().slice(0, 10);
 }
 
-async function sumSaidaQty(db: NonNullable<Awaited<ReturnType<typeof getDb>>>, sku: string, sinceIso: string) {
+async function sumSaidaQty(db: DbExecutor, sku: string, sinceIso: string) {
   const result = await db.execute(sql`
     SELECT COALESCE(SUM(ABS(qtd)), 0) AS total
     FROM faturamento
@@ -28,7 +37,7 @@ async function sumSaidaQty(db: NonNullable<Awaited<ReturnType<typeof getDb>>>, s
   return Number(row?.total ?? 0);
 }
 
-async function loadProdutoByCode(db: NonNullable<Awaited<ReturnType<typeof getDb>>>, code: string) {
+async function loadProdutoByCode(db: DbExecutor, code: string) {
   const c = code.trim();
   const [row] = await db
     .select({
@@ -66,7 +75,8 @@ export function assertDeParaAcyclic(
 export async function validateDeParaEdge(
   skuAntigo: string,
   skuNovo: string,
-  existingRows?: Array<{ skuAntigo: string; skuNovo: string }>
+  existingRows?: Array<{ skuAntigo: string; skuNovo: string }>,
+  executor?: DbExecutor
 ): Promise<void> {
   const antigo = skuAntigo.trim().toUpperCase();
   const novo = skuNovo.trim();
@@ -74,7 +84,7 @@ export async function validateDeParaEdge(
     throw new DeParaValidationError("Relação De-Para inválida.");
   }
 
-  const db = await getDb();
+  const db = executor ?? (await getDb());
   if (!db) throw new Error("Database not available");
 
   const existing =
@@ -110,8 +120,12 @@ export async function validateDeParaEdge(
   }
 }
 
-export async function inheritProjetarFromAntigo(skuAntigo: string, skuNovo: string) {
-  const db = await getDb();
+export async function inheritProjetarFromAntigo(
+  skuAntigo: string,
+  skuNovo: string,
+  executor?: DbExecutor
+) {
+  const db = executor ?? (await getDb());
   if (!db) return;
   const antigo = skuAntigo.trim().toUpperCase();
   const novo = skuNovo.trim();

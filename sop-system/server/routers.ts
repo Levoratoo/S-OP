@@ -2477,9 +2477,22 @@ export const appRouter = router({
         })
       )
       .mutation(async ({ input }) => {
+        const t0 = Date.now();
+        const n = input.items.length;
+        const comDePara = input.items.filter(i => (i.skuAntigo ?? "").trim()).length;
+        console.info(`[acceptPendingSkusWithDePara] inicio itens=${n} comDePara=${comDePara}`);
         try {
-          return await acceptPendingSkusWithDePara(input.items);
+          const result = await acceptPendingSkusWithDePara(input.items);
+          console.info(
+            `[acceptPendingSkusWithDePara] fim itens=${n} criados=${result.criados} jaExistiam=${result.jaExistiam} ` +
+              `deParaCriados=${result.deParaCriados} erros=${result.erros.length} ms=${Date.now() - t0}`
+          );
+          return result;
         } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err);
+          console.error(
+            `[acceptPendingSkusWithDePara] erro itens=${n} ms=${Date.now() - t0}: ${msg.slice(0, 300)}`
+          );
           throw erroNegocioDePara(err);
         }
       }),
