@@ -623,6 +623,7 @@ export default function Colaboracoes() {
                           realizado={gradeMts?.realizado}
                           previsto={gradeMts?.previsto}
                           mesesComFoto={gradeMts?.mesesComFoto ?? {}}
+                          ultimoFechado={gradeMts?.ultimoFechado ?? null}
                           descricaoDe={descricaoDoItem}
                           somenteLeitura={isCicloSomenteLeitura(ciclo.status)}
                           revisarExcecoes={ciclo.status === "EM_COLABORACAO" || ciclo.status === "CONSENSO"}

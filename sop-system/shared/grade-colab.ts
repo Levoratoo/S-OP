@@ -90,6 +90,7 @@ export function baseExcecao(mes: MesExcecao): number | null {
 
 export type OrigemPrevisto =
   | { tipo: "foto"; cicloId: number }
+  | { tipo: "historico" }
   | { tipo: "ciclo"; cicloId: number; status: string }
   | { tipo: "job"; jobId: number };
 
@@ -120,6 +121,8 @@ export function rotuloOrigemPrevisto(origem: OrigemPrevisto): string {
   switch (origem.tipo) {
     case "foto":
       return `Foto congelada do ciclo #${origem.cicloId}`;
+    case "historico":
+      return "Previsto final do mês (histórico importado)";
     case "ciclo":
       return `Previsão do ciclo #${origem.cicloId} (${isCicloStatus(origem.status) ? detalheCicloNaoFoto(origem.status) : "não congelado"})`;
     case "job":
@@ -140,12 +143,20 @@ export function rotuloOrigemPrevisto(origem: OrigemPrevisto): string {
 export function resolverPrevistoMes(input: {
   sku: string;
   foto: { cicloId: number; porSku: Record<string, number> } | null;
+  historico?: { porSku: Record<string, number> } | null;
   ciclo: { cicloId: number; status: string; porSku: Record<string, number> } | null;
   jobs: Array<{ jobId: number; porSku: Record<string, number> }>;
 }): CelulaPrevisto | null {
   if (input.foto) {
     const origem: OrigemPrevisto = { tipo: "foto", cicloId: input.foto.cicloId };
     return { valor: input.foto.porSku[input.sku] ?? 0, origem: "foto", rotulo: rotuloOrigemPrevisto(origem) };
+  }
+  if (input.historico && Object.prototype.hasOwnProperty.call(input.historico.porSku, input.sku)) {
+    return {
+      valor: input.historico.porSku[input.sku] ?? 0,
+      origem: "historico",
+      rotulo: rotuloOrigemPrevisto({ tipo: "historico" }),
+    };
   }
   if (input.ciclo && Object.prototype.hasOwnProperty.call(input.ciclo.porSku, input.sku)) {
     const origem: OrigemPrevisto = { tipo: "ciclo", cicloId: input.ciclo.cicloId, status: input.ciclo.status };
@@ -243,6 +254,54 @@ export function faixaPvVsRe(pct: number | null): "neutro" | "verde" | "amarelo" 
   if (distancia <= 10) return "verde";
   if (distancia <= 25) return "amarelo";
   return "vermelho";
+}
+
+/** Uma linha por SKU na grade MTS. MTS prevalece sobre JITO legado; empate fica com o menor id. */
+export function deduplicarMtsJitoPorSku<T extends { id: number; sku: string; planoColab: string }>(
+  itens: T[]
+): T[] {
+  const outros = itens.filter(item => item.planoColab !== "MTS" && item.planoColab !== "JITO");
+  const porSku = new Map<string, T>();
+  for (const item of itens) {
+    if (item.planoColab !== "MTS" && item.planoColab !== "JITO") continue;
+    const sku = item.sku.trim().toUpperCase();
+    const atual = porSku.get(sku);
+    if (!atual) {
+      porSku.set(sku, item);
+      continue;
+    }
+    const itemMts = item.planoColab === "MTS";
+    const atualMts = atual.planoColab === "MTS";
+    if (itemMts && !atualMts) porSku.set(sku, item);
+    else if (itemMts === atualMts && item.id < atual.id) porSku.set(sku, item);
+  }
+  return [...porSku.values(), ...outros];
+}
+
+/**
+ * Soma o previsto histórico no SKU vigente. Se o mês tiver linha da fonte
+ * oficial (seed_tml_rateado), só essas entram. Senão, soma o que houver.
+ */
+export function somarPrevistoHistorico(
+  linhas: Array<{ sku: string; chave: string; qtd: number; fonte: string | null }>
+): Record<string, Record<string, number>> {
+  const grupos = new Map<string, Array<{ qtd: number; fonte: string | null }>>();
+  for (const linha of linhas) {
+    const chave = `${linha.sku}\0${linha.chave}`;
+    const lista = grupos.get(chave) ?? [];
+    lista.push({ qtd: linha.qtd, fonte: linha.fonte });
+    grupos.set(chave, lista);
+  }
+  const saida: Record<string, Record<string, number>> = {};
+  for (const [chave, lista] of grupos) {
+    const [sku, mes] = chave.split("\0");
+    const oficiais = lista.filter(item => item.fonte === "seed_tml_rateado");
+    const base = oficiais.length ? oficiais : lista;
+    const meses = saida[sku!] ?? {};
+    meses[mes!] = base.reduce((soma, item) => soma + item.qtd, 0);
+    saida[sku!] = meses;
+  }
+  return saida;
 }
 
 export function chaveMes(ano: number, mes: number): string {
