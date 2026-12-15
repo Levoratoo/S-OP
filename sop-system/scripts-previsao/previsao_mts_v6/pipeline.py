@@ -87,13 +87,28 @@ def _saida_com_lacuna(
     modelos: List[ModeloInfo],
     passos: int,
     pesos: Dict[str, float],
+    total_nivel: float | None = None,
 ) -> np.ndarray:
-    """Projeta os meses intermediários e devolve só os 12 meses de saída."""
+    """Projeta os meses intermediários e devolve só os 12 meses de saída.
+
+    Nível+forma: a curva de 12+passos é escalada para que os 12 meses imediatos
+    somem o total escolhido no backtest (mesmo nível da versão anterior); a saída
+    é o recorte dos meses-alvo já nessa escala.
+    """
     h = 12 + passos
     if nome.startswith("nivel:") and "+forma:" in nome:
         corpo = nome[len("nivel:") :]
         nivel_nome, forma_nome = corpo.split("+forma:", 1)
-        forma = _prever_rotulo(forma_nome, prep.valores, h, modelos, pesos)
+        forma = np.asarray(_prever_rotulo(forma_nome, prep.valores, h, modelos, pesos), dtype=float)
+        if total_nivel is not None:
+            base = float(np.sum(forma[:12]))
+            if total_nivel <= 0:
+                longo = np.zeros(h)
+            elif base <= 0:
+                longo = np.full(h, total_nivel / 12.0)
+            else:
+                longo = forma * (total_nivel / base)
+            return np.asarray(longo[passos : passos + 12], dtype=float)
         serie_nivel = (
             prep.valores_originais
             if nivel_nome in ("naive_sazonal", "media_12m")
@@ -208,10 +223,9 @@ def processar_sku(
         passos_internos > 0
         and modelo_nome not in ("zero_inativo", "item_novo", "—")
     ):
-        prev = _saida_com_lacuna(modelo_nome, prep, modelos, passos_internos, pesos_ens)
-        # O total travado no backtest é o dos 12 meses imediatos. Na saída
-        # deslocada, o nível é a soma dos meses-alvo (calendário real).
-        total_nivel = None
+        prev = _saida_com_lacuna(
+            modelo_nome, prep, modelos, passos_internos, pesos_ens, total_nivel=total_nivel
+        )
 
     idx_sku = indices_para_sku(prep, indices_marca, indices_carteira)
     prev = aplicar_sazonalidade_se_plana(prev, idx_sku, mes_inicio_cal)
