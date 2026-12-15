@@ -10,7 +10,8 @@ Motor estatístico mensal por SKU para o S&OP Printbag. A v5.2 permanece o padr�
 - Pipeline por SKU: modelo → sazonalidade (se plano) → correção de viés do **modelo** (backtest) → **travas** (última etapa).
 - Colunas `OR m/xx` da planilha oficial: ignoradas no importador.
 - **Previsão contratual**: ponto de extensão (`qtd_contratual` / blend) documentado, sem implementação nesta versão.
-- Primeiro mês projetado: mês seguinte ao último mês completo de faturamento.
+- Primeiro mês projetado: mês seguinte ao **mês de geração** (fuso America/Sao_Paulo, ou `--mes-referencia`).
+- Meses entre o último faturamento fechado e esse início são passos internos e não entram no Excel nem no banco.
 
 ## Módulos
 

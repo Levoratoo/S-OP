@@ -1,3 +1,5 @@
+import { promises as fs } from "fs";
+import path from "path";
 import { and, eq, inArray, ne } from "drizzle-orm";
 import { TRPCError } from "@trpc/server";
 import { getCicloComercial, getDb, monthEffectiveQty } from "../db";
@@ -6,8 +8,11 @@ import {
   cicloSnapshot,
   cicloSnapshotLinhas,
   ciclosComerciais,
+  previsaoOficialHist,
   previsaoPythonJobs,
 } from "../../drizzle/schema";
+import { normalizeMesAlvoToIso } from "../../shared/mes-alvo";
+import { getPrevisaoJobById } from "../previsaoPython";
 import { loadDeParaMap, resolveCodigoAtual } from "./de-para-map";
 import { getRealizadoAnualPorSku } from "./ciclo-colab-extras";
 import { lerEstatisticaJobs } from "./grade-job-estatistica";
@@ -19,6 +24,7 @@ import {
   mesesPassadosGrade,
   resolverPrevistoMes,
   rotuloOrigemPrevisto,
+  somarPrevistoHistorico,
   type CelulaPrevisto,
   type CicloCobertura,
 } from "@shared/grade-colab";
@@ -191,6 +197,8 @@ export async function getGradeMtsDados(cicloId: number) {
 
   const dePara = await loadDeParaMap();
   const resolverSku = (sku: string) => resolveCodigoAtual(sku.trim(), dePara).toUpperCase();
+  const historicoPorMes = await carregarPrevistoHistorico(resolverSku);
+  const ultimoFechado = await ultimoFechadoDoCiclo(ciclo.jobId);
   const itensFotoPorCiclo = new Map<number, Array<Record<string, unknown>>>();
   for (const cicloFoto of ciclosComFoto) {
     const snapId = ultimaFoto.get(cicloFoto.id)!.id;
@@ -298,13 +306,15 @@ export async function getGradeMtsDados(cicloId: number) {
           .map(([jobId, serie]) => ({ jobId, porSku: porSkuNoMes(serie, chave) }))
           .filter(job => Object.keys(job.porSku).length > 0);
 
+    const historico = historicoPorMes[chave] ? { porSku: historicoPorMes[chave] } : null;
     const skus = new Set<string>([
       ...Object.keys(foto?.porSku ?? {}),
+      ...Object.keys(historico?.porSku ?? {}),
       ...Object.keys(cicloRecente?.porSku ?? {}),
       ...jobsDoMes.flatMap(job => Object.keys(job.porSku)),
     ]);
     for (const sku of skus) {
-      const celula = resolverPrevistoMes({ sku, foto, ciclo: cicloRecente, jobs: jobsDoMes });
+      const celula = resolverPrevistoMes({ sku, foto, historico, ciclo: cicloRecente, jobs: jobsDoMes });
       if (!celula) continue;
       if (foto && !(sku in foto.porSku)) continue;
       const mesesSku = previsto[sku] ?? {};
@@ -319,5 +329,64 @@ export async function getGradeMtsDados(cicloId: number) {
     realizado,
     previsto,
     mesesComFoto,
+    ultimoFechado,
   };
+}
+
+async function carregarPrevistoHistorico(resolverSku: (sku: string) => string) {
+  const db = await getDb();
+  if (!db) return {} as Record<string, Record<string, number>>;
+  const rows = await db
+    .select({
+      sku: previsaoOficialHist.sku,
+      mesAlvo: previsaoOficialHist.mesAlvo,
+      qtdPrevista: previsaoOficialHist.qtdPrevista,
+      fonte: previsaoOficialHist.fonte,
+    })
+    .from(previsaoOficialHist);
+  const linhas: Array<{ sku: string; chave: string; qtd: number; fonte: string | null }> = [];
+  for (const row of rows) {
+    const iso = normalizeMesAlvoToIso(row.mesAlvo);
+    if (!iso) continue;
+    const [ano, mes] = iso.split("-").map(Number);
+    if (!ano || !mes) continue;
+    const sku = resolverSku(row.sku);
+    if (!sku) continue;
+    linhas.push({
+      sku,
+      chave: chaveMes(ano, mes),
+      qtd: Number(row.qtdPrevista) || 0,
+      fonte: row.fonte,
+    });
+  }
+  const porSku = somarPrevistoHistorico(linhas);
+  const porMes: Record<string, Record<string, number>> = {};
+  for (const [sku, meses] of Object.entries(porSku)) {
+    for (const [chave, qtd] of Object.entries(meses)) {
+      const mapa = porMes[chave] ?? {};
+      mapa[sku] = qtd;
+      porMes[chave] = mapa;
+    }
+  }
+  return porMes;
+}
+
+async function ultimoFechadoDoCiclo(jobId: number | null): Promise<{ ano: number; mes: number } | null> {
+  if (!jobId) return null;
+  const job = await getPrevisaoJobById(jobId);
+  if (!job?.workdir || !job.outputFileName) return null;
+  try {
+    const jsonPath = path.join(job.workdir, job.outputFileName.replace(/\.xlsx$/i, ".json"));
+    const raw = await fs.readFile(jsonPath, "utf8");
+    const data = JSON.parse(raw) as { job_meta?: { ultimo_mes_fechado?: string } };
+    const rotulo = data.job_meta?.ultimo_mes_fechado;
+    if (!rotulo) return null;
+    const iso = normalizeMesAlvoToIso(rotulo);
+    if (!iso) return null;
+    const [ano, mes] = iso.split("-").map(Number);
+    if (!ano || !mes) return null;
+    return { ano, mes };
+  } catch {
+    return null;
+  }
 }

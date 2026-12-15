@@ -85,6 +85,12 @@ def exportar_excel(
     )
     topo = pd.DataFrame(
         [
+            {"metrica": "competencia_dados", "valor": pacote.job_meta.get("ultimo_mes_fechado")},
+            {"metrica": "mes_geracao", "valor": pacote.job_meta.get("mes_geracao")},
+            {
+                "metrica": "horizonte",
+                "valor": pacote.job_meta.get("horizonte_label"),
+            },
             {"metrica": "hist_12m_total", "valor": hist_t},
             {"metrica": "prev_12m_total", "valor": prev_t},
             {"metrica": "wmape_backtest_ponderado", "valor": w_pond},

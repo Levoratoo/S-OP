@@ -23,15 +23,21 @@ if str(_ROOT) not in sys.path:
 from previsao_mts_v6.blas_env import pin_blas_threads  # noqa: E402
 from previsao_mts_v6.de_para import MapaDeParaV6, construir_mapa_v6  # noqa: E402
 from previsao_mts_v6.modelos import lista_modelos  # noqa: E402
-from previsao_mts_v6.params import ParametrosPrevisaoV6  # noqa: E402
-from previsao_mts_v6.pipeline import (  # noqa: E402
-    construir_contexto_sazonalidade,
-    mes_inicio_previsao,
-    processar_sku,
+from previsao_mts_v6.horizonte import (  # noqa: E402
+    mes_geracao_sao_paulo,
+    montar_horizonte,
+    parse_mes_referencia,
 )
+from previsao_mts_v6.params import ParametrosPrevisaoV6  # noqa: E402
+from previsao_mts_v6.pipeline import construir_contexto_sazonalidade  # noqa: E402
 from previsao_mts_v6.mes_calendario import indexar_oficial_por_rotulo  # noqa: E402
 from previsao_mts_v6.parallel_run import processar_series_paralelo  # noqa: E402
-from previsao_mts_v6.preparo import agregar_por_codigo_vigente, carregar_vendas_xlsx, preparar_series  # noqa: E402
+from previsao_mts_v6.preparo import (  # noqa: E402
+    agregar_por_codigo_vigente,
+    carregar_vendas_xlsx,
+    preparar_series,
+    rotulo_mes_pt,
+)
 from previsao_mts_v6.saida import PacoteSaidaV6, exportar_excel, exportar_json  # noqa: E402
 
 
@@ -113,9 +119,13 @@ def executar(
     de_para_pares: Optional[List[Tuple[str, str]]] = None,
     data_referencia: Optional[date] = None,
     analogos: Optional[Dict[str, float]] = None,
+    mes_referencia: Optional[date] = None,
 ) -> PacoteSaidaV6:
     pin_blas_threads(1)
     t0 = time.perf_counter()
+    ano_g, mes_g = mes_geracao_sao_paulo(mes_referencia)
+    if data_referencia is None:
+        data_referencia = date(ano_g, mes_g, 1)
     df = carregar_vendas_xlsx(arquivo_vendas)
     mapa_v6 = construir_mapa_v6(de_para_pares or [])
     erros: Dict[str, str] = {}
@@ -131,7 +141,9 @@ def executar(
         for k, v in carregar_previsto_xlsx(previsto_path).items():
             oficial_all.setdefault(k, {}).update(v)
 
-    _, mes_inicio_cal, meses_fut = mes_inicio_previsao(ultimo_fechado)
+    horizonte = montar_horizonte(ultimo_fechado, (ano_g, mes_g))
+    mes_inicio_cal = horizonte.mes_inicio_saida
+    meses_fut = list(horizonte.meses_saida)
     modelos = lista_modelos(params)
     indices_marca, indices_carteira = construir_contexto_sazonalidade(series)
 
@@ -139,6 +151,11 @@ def executar(
         job_meta={
             "versao": "v6-MTS",
             "ultimo_mes_fechado": ultimo_fechado,
+            "mes_geracao": rotulo_mes_pt(ano_g, mes_g),
+            "horizonte_inicio": horizonte.meses_saida[0],
+            "horizonte_fim": horizonte.meses_saida[-1],
+            "horizonte_label": horizonte.rotulo,
+            "passos_internos": horizonte.passos_internos,
             "params": params.to_dict(),
             "duracao_seg": None,
         }
@@ -154,6 +171,7 @@ def executar(
         mes_inicio_cal,
         oficial_all,
         analogos,
+        passos_internos=horizonte.passos_internos,
     )
     for prep, (prev_final, p10, p90, linha, diag, _) in zip(series, resultados):
         pacote.resumo.append(linha)
@@ -191,6 +209,11 @@ def main() -> int:
     parser.add_argument("--de-para", default=None, help="CSV de-para antigo,novo")
     parser.add_argument("--cadastro", default=None, help="CSV cadastro (sku,nivel_mensal análogo)")
     parser.add_argument("--params", default=None, help="JSON com parâmetros")
+    parser.add_argument(
+        "--mes-referencia",
+        default=None,
+        help="Mês de geração YYYY-MM. Sem este argumento usa America/Sao_Paulo.",
+    )
     args = parser.parse_args()
 
     params = ParametrosPrevisaoV6()
@@ -201,6 +224,15 @@ def main() -> int:
 
     de_para = carregar_de_para_csv(args.de_para) if args.de_para else None
     analogos = carregar_cadastro_csv(args.cadastro) if args.cadastro else None
+    mes_ref = None
+    if args.mes_referencia:
+        ano_r, mes_r = parse_mes_referencia(args.mes_referencia)
+        mes_ref = date(ano_r, mes_r, 1)
+    elif args.params and Path(args.params).exists():
+        bruto = json.loads(Path(args.params).read_text(encoding="utf-8"))
+        if isinstance(bruto, dict) and bruto.get("mes_referencia"):
+            ano_r, mes_r = parse_mes_referencia(str(bruto["mes_referencia"]))
+            mes_ref = date(ano_r, mes_r, 1)
     executar(
         args.arquivo,
         args.saida,
@@ -209,6 +241,7 @@ def main() -> int:
         oficial_json_path=args.oficial_json,
         de_para_pares=de_para,
         analogos=analogos,
+        mes_referencia=mes_ref,
     )
     return 0
 

@@ -1,3 +1,4 @@
+import { deduplicarMtsJitoPorSku } from "@shared/grade-colab";
 import { isSkuAcabado } from "@shared/sku-acabado";
 import { isCicloSomenteLeitura } from "@shared/ciclo-status";
 import { TRPCError } from "@trpc/server";
@@ -2602,12 +2603,14 @@ export async function listCicloComercialItens(
       planoColab === "MTS" || planoColab === "JITO"
         ? (["MTS", "JITO"] as const)
         : ([planoColab] as const);
-    return db
+    const rows = await db
       .select()
       .from(cicloComercialItens)
       .where(
         and(eq(cicloComercialItens.cicloId, cicloId), inArray(cicloComercialItens.planoColab, [...planos]))
       );
+    if (planoColab === "MTS" || planoColab === "JITO") return deduplicarMtsJitoPorSku(rows);
+    return rows;
   }
   return db.select().from(cicloComercialItens).where(eq(cicloComercialItens.cicloId, cicloId));
 }
@@ -2695,7 +2698,7 @@ export function sumItemMonths(item: Record<string, unknown>) {
 
 export async function getCicloComercialConsolidado(cicloId: number) {
   const ciclo = await getCicloComercial(cicloId);
-  const itens = await listCicloComercialItens(cicloId);
+  const itens = deduplicarMtsJitoPorSku(await listCicloComercialItens(cicloId));
   const byPlano: Record<string, { itens: number; qtde: number }> = {};
   const byMarca: Record<string, { itens: number; qtde: number; estatistica: number }> = {};
   let total = 0;

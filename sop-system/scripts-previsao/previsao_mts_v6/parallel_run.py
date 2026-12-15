@@ -31,6 +31,7 @@ def _worker_sku(
         mes_inicio_cal,
         oficial_map,
         analogo,
+        passos_internos,
     ) = payload
     pin_blas_threads(1)
     params = ParametrosPrevisaoV6.from_dict(params_dict)
@@ -46,6 +47,7 @@ def _worker_sku(
         mes_inicio_cal,
         oficial_map,
         analogo,
+        passos_internos=passos_internos,
     )
 
 
@@ -57,6 +59,8 @@ def processar_series_paralelo(
     mes_inicio_cal: int,
     oficial_all: Dict[str, Dict[str, float]],
     analogos: Dict[str, float],
+    *,
+    passos_internos: int = 0,
 ) -> List[Tuple[np.ndarray, np.ndarray, np.ndarray, LinhaResumoSku, List[dict], List[dict]]]:
     n_jobs = params.n_jobs if params.n_jobs > 0 else (os.cpu_count() or 1)
     if n_jobs <= 1 or len(series) <= 1:
@@ -76,6 +80,7 @@ def processar_series_paralelo(
                 mes_inicio_cal,
                 oficial_map,
                 analogos.get(prep.sku),
+                passos_internos,
             )
         )
     if n_jobs == 1:

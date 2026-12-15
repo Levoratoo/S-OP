@@ -547,7 +547,22 @@ async function resolveV6CicloInicio(jobId: number, input: DesagregarInput) {
     );
     try {
       const raw = await fs.readFile(jsonPath, "utf8");
-      const data = JSON.parse(raw) as { job_meta?: { ultimo_mes_fechado?: string } };
+      const data = JSON.parse(raw) as {
+        job_meta?: { ultimo_mes_fechado?: string; horizonte_inicio?: string };
+      };
+      const inicioHorizonte = data.job_meta?.horizonte_inicio;
+      if (inicioHorizonte) {
+        const ini = parseRotuloMesPt(inicioHorizonte);
+        if (ini) {
+          let year = ini.year;
+          let month = ini.month - 1;
+          if (month < 1) {
+            month = 12;
+            year -= 1;
+          }
+          return { anoInicio: year, mesInicio: month };
+        }
+      }
       const ultimo = data.job_meta?.ultimo_mes_fechado;
       if (ultimo) {
         const ini = cicloInicioAposUltimoFechado(ultimo);
@@ -607,14 +622,21 @@ async function desagregarJobV6ParaCicloComercial(input: DesagregarInput) {
   const cicloId = insertResult[0].insertId;
   const itens: InsertCicloComercialItem[] = [];
 
-  for (const [skuKey, mesesVals] of curvas.entries()) {
+  const curvasOrdenadas = [...curvas.entries()].sort(
+    (a, b) => Number(b[0].includes("|")) - Number(a[0].includes("|"))
+  );
+  const skusVistos = new Set<string>();
+  for (const [skuKey, mesesVals] of curvasOrdenadas) {
     const skuPart = skuKey.split("|")[0]!.trim().toUpperCase();
+    if (skusVistos.has(skuPart)) continue;
     const marcaPart = skuKey.includes("|") ? skuKey.split("|")[1]!.trim() : "";
     const prod =
       (marcaPart ? prodBySkuMarca.get(`${skuPart}|${marcaPart.toUpperCase()}`) : null) ??
       prodBySku.get(skuPart);
     if (!prod || !skuProjetarEfetivo(skuPart, byCode, deParaMap)) continue;
     const sku = (prod.codItem || prod.codigo || skuPart).trim();
+    skusVistos.add(sku.trim().toUpperCase());
+    skusVistos.add(skuPart);
     const rateioInfo = rateios.get(sku.toUpperCase()) ?? rateios.get(skuKey);
     const plano = resolvePlanoColab(
       (prod.tipoEstoque || "MTS") as "MTS" | "MTO",
