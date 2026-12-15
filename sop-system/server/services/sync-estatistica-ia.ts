@@ -8,6 +8,8 @@ import { eq, inArray } from "drizzle-orm";
 import { getDb } from "../db";
 import { deParaCodigos, marcas, produtos } from "../../drizzle/schema";
 import { invalidateDeParaCache } from "./de-para-map";
+import { normalizeTipoNegocioComercial } from "@shared/tipo-negocio";
+import { DeParaValidationError, inheritProjetarFromAntigo, validateDeParaEdge } from "./de-para-validate";
 
 function resolveDadosDir(explicit?: string): string {
   if (explicit?.trim()) return path.resolve(explicit.trim());
@@ -77,9 +79,7 @@ function normalizeStatus(value: string): "ATIVO" | "INATIVO" {
 }
 
 function normalizeTipoNegocio(value: string): string | null {
-  const u = value.trim().toUpperCase();
-  if (u === "JIT" || u === "PRG" || u === "VAR") return u;
-  return value.trim() || null;
+  return normalizeTipoNegocioComercial(value);
 }
 
 function pickSkuCode(row: Record<string, string>): string {
@@ -109,11 +109,14 @@ export type SyncEstatisticaIaResult = {
 
 export async function syncEstatisticaIaCadastros(options?: {
   dir?: string;
+  /** Se false (padrão), CSV ausente/vencido não aborta — usa o cadastro já no banco (Skus Projetar). */
+  requireFreshSources?: boolean;
 }): Promise<SyncEstatisticaIaResult> {
   const db = await getDb();
   if (!db) throw new Error("Database not available");
 
   const dir = resolveDadosDir(options?.dir);
+  const requireFresh = options?.requireFreshSources === true;
   const avisos: string[] = [];
   const cadPath = path.join(dir, "estatistica_cadastros.csv");
   const projPath = path.join(dir, "estatistica_skus_projetar.csv");
@@ -122,7 +125,20 @@ export async function syncEstatisticaIaCadastros(options?: {
   const requiredPaths = [cadPath, projPath, descPath];
   const missingPaths = requiredPaths.filter(filePath => !fs.existsSync(filePath));
   if (missingPaths.length > 0) {
-    throw new Error(`Fontes obrigatórias ausentes: ${missingPaths.join(", ")}`);
+    const message = `Fontes obrigatórias ausentes: ${missingPaths.join(", ")}`;
+    if (requireFresh) throw new Error(message);
+    avisos.push(`${message}. Usando cadastro e Skus Projetar já gravados no sistema.`);
+    return {
+      dir,
+      marcasUpserted: 0,
+      produtosAtualizados: 0,
+      produtosCriados: 0,
+      projetarTrue: 0,
+      desconsiderar: 0,
+      deParaUpserted: 0,
+      avisos: avisos.slice(0, 50),
+      fontes: [],
+    };
   }
   const maxAgeDays = Math.max(
     1,
@@ -140,12 +156,28 @@ export async function syncEstatisticaIaCadastros(options?: {
   });
   const staleSources = fontes.filter(source => source.ageDays > maxAgeDays);
   if (staleSources.length > 0) {
-    throw new Error(
+    const message =
       `Fontes vencidas (limite ${maxAgeDays} dias): ` +
-        staleSources
-          .map(source => `${source.arquivo} (${Math.floor(source.ageDays)} dias)`)
-          .join(", ")
-    );
+      staleSources
+        .map(source => `${source.arquivo} (${Math.floor(source.ageDays)} dias)`)
+        .join(", ");
+    if (requireFresh) throw new Error(message);
+    avisos.push(`${message}. Geração segue com os SKUs marcados em Projetar no cadastro.`);
+    return {
+      dir,
+      marcasUpserted: 0,
+      produtosAtualizados: 0,
+      produtosCriados: 0,
+      projetarTrue: 0,
+      desconsiderar: 0,
+      deParaUpserted: 0,
+      avisos: avisos.slice(0, 50),
+      fontes: fontes.map(({ arquivo, atualizadoEm, tamanhoBytes }) => ({
+        arquivo,
+        atualizadoEm,
+        tamanhoBytes,
+      })),
+    };
   }
 
   const cadRows = parseCsv(fs.readFileSync(cadPath, "utf8"));
@@ -411,6 +443,16 @@ export async function syncEstatisticaIaCadastros(options?: {
     existingDePara.map(r => [r.skuAntigo.trim().toUpperCase(), r])
   );
 
+  // Cadastro "Ativo" sem SKU NOVO não recebe De-Para do CSV (SKU Ativo vence).
+  const cadastroAtivoSemSkuNovo = new Set<string>();
+  for (const row of cadRows) {
+    const sku = (row["Cod Item"] || row.cod_item || "").trim();
+    const novo = (row["SKU NOVO"] || row.sku_novo || "").trim();
+    if (sku && !novo && normalizeStatus(row.Status || "Ativa") === "ATIVO") {
+      cadastroAtivoSemSkuNovo.add(sku.toUpperCase());
+    }
+  }
+
   // CSV primeiro; Cadastros/Projetar por cima (SKU Ativo vence sobre De-Para desatualizado).
   const deParaPairs = new Map<string, string>();
   const deParaCsvPath = path.join(dir, "de-para-codigos.csv");
@@ -419,9 +461,12 @@ export async function syncEstatisticaIaCadastros(options?: {
     for (const row of dpRows) {
       const antigo = (row["SKU Antigo"] || row.sku_antigo || row.skuAntigo || "").trim();
       const novo = (row["SKU Novo"] || row.sku_novo || row.skuNovo || "").trim();
-      if (antigo && novo && antigo.toUpperCase() !== novo.toUpperCase()) {
-        deParaPairs.set(antigo.toUpperCase(), novo);
+      if (!antigo || !novo || antigo.toUpperCase() === novo.toUpperCase()) continue;
+      if (cadastroAtivoSemSkuNovo.has(antigo.toUpperCase())) {
+        avisos.push(`De-Para CSV ignorado (SKU ativo no cadastro): ${antigo}→${novo}`);
+        continue;
       }
+      deParaPairs.set(antigo.toUpperCase(), novo);
     }
   }
   for (const row of cadRows) {
@@ -440,23 +485,44 @@ export async function syncEstatisticaIaCadastros(options?: {
     }
   }
 
+  const existingPairs = existingDePara.map(r => ({
+    skuAntigo: r.skuAntigo,
+    skuNovo: r.skuNovo,
+  }));
   const deParaToInsert: { skuAntigo: string; skuNovo: string }[] = [];
   for (const [antigoKey, novo] of deParaPairs) {
+    try {
+      await validateDeParaEdge(antigoKey, novo, existingPairs);
+    } catch (err) {
+      const msg =
+        err instanceof DeParaValidationError
+          ? err.message
+          : err instanceof Error
+            ? err.message
+            : String(err);
+      avisos.push(`De-Para recusado ${antigoKey}→${novo}: ${msg}`);
+      continue;
+    }
     const existing = deParaByOld.get(antigoKey);
     if (!existing) {
       deParaToInsert.push({ skuAntigo: antigoKey, skuNovo: novo });
+      existingPairs.push({ skuAntigo: antigoKey, skuNovo: novo });
     } else if (existing.skuNovo.trim().toUpperCase() !== novo.toUpperCase()) {
       await db
         .update(deParaCodigos)
         .set({ skuNovo: novo })
         .where(eq(deParaCodigos.id, existing.id));
       deParaUpserted += 1;
+      await inheritProjetarFromAntigo(antigoKey, novo);
     }
   }
   for (let i = 0; i < deParaToInsert.length; i += 100) {
     const chunk = deParaToInsert.slice(i, i + 100);
     await db.insert(deParaCodigos).values(chunk);
     deParaUpserted += chunk.length;
+    for (const pair of chunk) {
+      await inheritProjetarFromAntigo(pair.skuAntigo, pair.skuNovo);
+    }
   }
   invalidateDeParaCache();
 

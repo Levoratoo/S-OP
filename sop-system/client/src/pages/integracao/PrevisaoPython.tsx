@@ -10,6 +10,13 @@ import {
 } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import {
@@ -17,6 +24,7 @@ import {
   CollapsibleContent,
   CollapsibleTrigger,
 } from "@/components/ui/collapsible";
+import { formatCalendarDate } from "@shared/calendar-date";
 import { trpc } from "@/lib/trpc";
 import {
   Loader2,
@@ -136,6 +144,9 @@ export default function PrevisaoPython() {
   const [previstoFile, setPrevistoFile] = useState<File | null>(null);
   const [clientesFile, setClientesFile] = useState<File | null>(null);
   const [selectedJobId, setSelectedJobId] = useState<number | null>(null);
+  const [scriptVersion, setScriptVersion] = useState<"v5.2-COMPLETO" | "v6-MTS">(
+    "v5.2-COMPLETO"
+  );
   const detailsRef = useRef<HTMLDivElement | null>(null);
 
   const { data: mesFechado } = trpc.faturamento.mesFechadoCheck.useQuery(undefined, {
@@ -270,6 +281,8 @@ export default function PrevisaoPython() {
     });
 
   const [gerandoPrevisao, setGerandoPrevisao] = useState(false);
+  const [etapaGeracao, setEtapaGeracao] = useState<"base" | "previsao" | null>(null);
+  const refreshFaturamento = trpc.faturamento.refreshRecent.useMutation();
 
   const desagregarMutation = trpc.cicloComercial.desagregarDoJob.useMutation({
     onSuccess: result => {
@@ -281,7 +294,7 @@ export default function PrevisaoPython() {
     onError: error => toast.error(error.message),
   });
 
-  /** Um clique = sync cadastros + ETL das 3 bases + script Python (Word: executar_previsao). */
+  /** Primeiro atualiza o faturamento no ERP; depois cadastros, bases e o script Python. */
   const handleGerarPrevisao = async () => {
     if (mesFechado?.ok === false) {
       toast.error(
@@ -290,8 +303,35 @@ export default function PrevisaoPython() {
       return;
     }
     setGerandoPrevisao(true);
+    setEtapaGeracao("base");
     try {
-      const result = await createFromSistemaMutation.mutateAsync({});
+      await refreshFaturamento.mutateAsync({ force: true });
+      let sync: { maxDepois: string | null } | null = null;
+      for (let i = 0; i < 200; i++) {
+        const st = await utils.faturamento.refreshRecentStatus.fetch();
+        if (st.status === "done") {
+          sync = st.result;
+          break;
+        }
+        if (st.status === "error") throw new Error(st.error || "Falha ao atualizar faturamento");
+        await new Promise(r => setTimeout(r, 2000));
+      }
+      if (!sync) throw new Error("Tempo esgotado ao atualizar o faturamento");
+      void utils.faturamento.list.invalidate();
+      void utils.faturamento.stats.invalidate();
+      void utils.faturamento.porMes.invalidate();
+      void utils.faturamento.mesFechadoCheck.invalidate();
+      if (!sync.maxDepois) {
+        toast.error(
+          "Base de faturamento vazia. Carregue o histórico do ERP em Bases / Faturamento antes de gerar a previsão."
+        );
+        return;
+      }
+      toast.message(
+        `Faturamento atualizado até ${formatCalendarDate(sync.maxDepois)}. Gerando a previsão…`
+      );
+      setEtapaGeracao("previsao");
+      const result = await createFromSistemaMutation.mutateAsync({ scriptVersion });
       utils.produtos.list.invalidate();
       if (result.sourceSync.avisos?.length) {
         toast.message(`${result.sourceSync.avisos.length} avisos no sync de cadastros`);
@@ -300,6 +340,7 @@ export default function PrevisaoPython() {
       toast.error(error instanceof Error ? error.message : String(error));
     } finally {
       setGerandoPrevisao(false);
+      setEtapaGeracao(null);
     }
   };
 
@@ -391,9 +432,26 @@ export default function PrevisaoPython() {
             </p>
           </div>
           <div
-            className="flex flex-wrap gap-3"
+            className="flex flex-wrap items-end gap-3"
             data-tour="page-python-gerar-bases"
           >
+            <div className="min-w-[200px]">
+              <Label className="text-xs text-white/70">Motor estatístico</Label>
+              <Select
+                value={scriptVersion}
+                onValueChange={v =>
+                  setScriptVersion(v as "v5.2-COMPLETO" | "v6-MTS")
+                }
+              >
+                <SelectTrigger className="mt-1 border-white/20 bg-white/10 text-white">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="v5.2-COMPLETO">v5.2 (padrão)</SelectItem>
+                  <SelectItem value="v6-MTS">v6 MTS (novo)</SelectItem>
+                </SelectContent>
+              </Select>
+            </div>
             <Button
               size="lg"
               variant="default"
@@ -411,7 +469,11 @@ export default function PrevisaoPython() {
               ) : (
                 <Play className="mr-2 h-5 w-5" />
               )}
-              Gerar Previsão
+              {etapaGeracao === "base"
+                ? "Atualizando base…"
+                : etapaGeracao === "previsao"
+                  ? "Gerando previsão…"
+                  : "Gerar Previsão"}
               {!gerandoPrevisao &&
               !createFromSistemaMutation.isPending ? (
                 <ArrowRight className="ml-1 h-4 w-4" />
@@ -445,7 +507,8 @@ export default function PrevisaoPython() {
             <Database className="h-4 w-4 text-sky-300" /> Bases consolidadas
           </span>
           <span className="flex items-center gap-2">
-            <Play className="h-4 w-4 text-amber-300" /> Estatística v5.2
+            <Play className="h-4 w-4 text-amber-300" />{" "}
+            {scriptVersion === "v6-MTS" ? "Estatística v6" : "Estatística v5.2"}
           </span>
         </div>
       </section>
@@ -454,10 +517,15 @@ export default function PrevisaoPython() {
         <div className="flex items-center gap-3 rounded-2xl border border-sky-200 bg-sky-50 px-4 py-3 text-sm text-sky-950 shadow-sm">
           <Loader2 className="h-5 w-5 shrink-0 animate-spin text-sky-600" />
           <div>
-            <p className="font-semibold">Gerando previsão…</p>
+            <p className="font-semibold">
+              {etapaGeracao === "base"
+                ? "Atualizando a base de faturamento…"
+                : "Gerando previsão…"}
+            </p>
             <p className="text-xs text-sky-800/80">
-              Sincronizando cadastros, consolidando bases e rodando o motor
-              estatístico. Isso pode levar alguns minutos — não feche a página.
+              {etapaGeracao === "base"
+                ? "Buscando as notas novas no ERP. A previsão só começa depois dessa atualização."
+                : "Cadastros, bases e motor estatístico. Isso pode levar alguns minutos — não feche a página."}
             </p>
           </div>
         </div>
@@ -473,7 +541,7 @@ export default function PrevisaoPython() {
             Atualize em Bases / Faturamento até o mês anterior (Jan/2020 → mês
             fechado). Última data:{" "}
             {mesFechado.maxDataEmissao
-              ? new Date(mesFechado.maxDataEmissao).toLocaleDateString("pt-BR")
+              ? formatCalendarDate(mesFechado.maxDataEmissao)
               : "—"}
             .
           </AlertDescription>

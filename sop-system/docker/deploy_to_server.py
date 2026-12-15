@@ -12,11 +12,13 @@ import os
 import posixpath
 import sys
 import tarfile
-import tempfile
+import hashlib
 import time
 from pathlib import Path
 
 import paramiko
+
+from env_merge import managed_docker_env, merge_env, parse_assignments
 
 HOST = os.environ.get("SNOP_SSH_HOST", "192.168.1.82")
 USER = os.environ.get("SNOP_SSH_USER", "pedro-levorato")
@@ -65,12 +67,18 @@ def should_exclude(path: Path) -> bool:
     return False
 
 
-def make_tarball(dest: Path) -> None:
+def make_tarball(dest) -> None:
+    """dest: caminho (Path/str) ou objeto binario gravavel (stream para o servidor)."""
     import os
 
     script_dst_name = "3. Script Python Previsão Demanda"
     count = 0
-    with tarfile.open(dest, "w:gz") as tar:
+    tar_ctx = (
+        tarfile.open(dest, "w:gz")
+        if isinstance(dest, (str, Path))
+        else tarfile.open(fileobj=dest, mode="w|gz")
+    )
+    with tar_ctx as tar:
         for dirpath, dirnames, filenames in os.walk(ROOT):
             # Não entrar em pastas pesadas
             dirnames[:] = [d for d in dirnames if d not in EXCLUDE_DIRS and not d.startswith(".")]
@@ -139,6 +147,54 @@ def make_tarball(dest: Path) -> None:
         print(f"  packed {count} files total (incl. script Python + seed)", flush=True)
 
 
+REMOTE_BACKUP_DIR = os.environ.get("SNOP_REMOTE_BACKUP_DIR", "/opt/sites_dev/snop-backups")
+
+
+class _HashingWriter:
+    """Encaminha bytes para o canal SSH contando tamanho e sha256 (sem arquivo local)."""
+
+    def __init__(self, sink) -> None:
+        self.sink = sink
+        self.size = 0
+        self.sha = hashlib.sha256()
+
+    def write(self, data) -> int:
+        self.sink.write(data)
+        self.size += len(data)
+        self.sha.update(data)
+        return len(data)
+
+    def flush(self) -> None:
+        pass
+
+
+def stream_tarball_to_server(client: paramiko.SSHClient, remote_tgz: str) -> None:
+    """Monta o .tgz em stream e envia direto pelo SSH. Nada e gravado no PC."""
+    stdin, stdout, stderr = client.exec_command(
+        f"mkdir -p {posixpath.dirname(remote_tgz)} && cat > {remote_tgz}", timeout=1800
+    )
+    writer = _HashingWriter(stdin)
+    make_tarball(writer)  # type: ignore[arg-type]
+    stdin.channel.shutdown_write()
+    stdout.read()
+    err = stderr.read().decode("utf-8", errors="replace").strip()
+    code = stdout.channel.recv_exit_status()
+    if code != 0:
+        raise RuntimeError(f"Falha ao enviar o pacote para o servidor ({code}): {err}")
+    _, out, _ = client.exec_command(f"stat -c %s {remote_tgz} && sha256sum {remote_tgz}")
+    parts = out.read().decode().split()
+    remote_size = int(parts[0]) if parts else -1
+    remote_sha = parts[1] if len(parts) > 1 else ""
+    local_sha = writer.sha.hexdigest()
+    print(f"Archive size: {writer.size / (1024 * 1024):.1f} MB (stream, sem arquivo local)")
+    if remote_size != writer.size or remote_sha != local_sha:
+        raise RuntimeError(
+            f"Pacote corrompido na transferencia: local {writer.size} B / {local_sha[:12]}, "
+            f"servidor {remote_size} B / {remote_sha[:12]}"
+        )
+    print(f"sha256 conferido no servidor: {local_sha[:16]}...")
+
+
 def ssh_connect() -> paramiko.SSHClient:
     client = paramiko.SSHClient()
     client.set_missing_host_key_policy(paramiko.AutoAddPolicy())
@@ -195,6 +251,45 @@ def sftp_put(client: paramiko.SSHClient, local: Path, remote: str) -> None:
         sftp.close()
 
 
+def read_remote_text(client: paramiko.SSHClient, remote: str) -> str:
+    sftp = client.open_sftp()
+    try:
+        try:
+            with sftp.open(remote, "r") as fh:
+                data = fh.read()
+        except FileNotFoundError:
+            return ""
+        except OSError as exc:
+            if getattr(exc, "errno", None) == 2:
+                return ""
+            raise
+    finally:
+        sftp.close()
+    if isinstance(data, bytes):
+        return data.decode("utf-8", errors="replace")
+    return str(data)
+
+
+def write_remote_text(client: paramiko.SSHClient, remote: str, text: str) -> None:
+    sftp = client.open_sftp()
+    try:
+        with sftp.open(remote, "w") as fh:
+            fh.write(text.encode("utf-8"))
+    finally:
+        sftp.close()
+
+
+def erp_local() -> dict[str, str]:
+    path = ROOT / ".env"
+    if not path.is_file():
+        return {}
+    return {
+        key: value
+        for key, value in parse_assignments(path.read_text(encoding="utf-8", errors="replace")).items()
+        if key.startswith("ERP_")
+    }
+
+
 def main() -> None:
     # stdout sem buffer (útil no Windows/PowerShell)
     try:
@@ -202,112 +297,72 @@ def main() -> None:
     except Exception:
         pass
 
-    with tempfile.TemporaryDirectory() as tmp:
-        tarball = Path(tmp) / "snop-deploy.tgz"
-        print("Packing source...", flush=True)
-        make_tarball(tarball)
-        size_mb = tarball.stat().st_size / (1024 * 1024)
-        print(f"Archive size: {size_mb:.1f} MB")
+    client = ssh_connect()
+    remote_tgz = posixpath.join(REMOTE_BACKUP_DIR, "deploy_artifacts", "snop-deploy.tgz")
+    try:
+        run(client, f"mkdir -p {REMOTE_DIR}")
+        print("Packing source and streaming to server...", flush=True)
+        stream_tarball_to_server(client, remote_tgz)
+        remote_env_path = posixpath.join(REMOTE_DIR, ".env")
+        # Lê antes do tar: o pacote não leva .env, mas a mescla parte do arquivo
+        # que já está no servidor (PIPEDRIVE_* e demais segredos).
+        remote_env = read_remote_text(client, remote_env_path)
 
-        client = ssh_connect()
-        try:
-            run(client, f"mkdir -p {REMOTE_DIR}")
-            remote_tgz = posixpath.join(REMOTE_DIR, "snop-deploy.tgz")
-            sftp_put(client, tarball, remote_tgz)
+        # Extrai por cima (preserva .env se já existir)
+        run(
+            client,
+            f"cd {REMOTE_DIR} && tar -xzf {remote_tgz} && rm -f {remote_tgz}",
+        )
 
-            # Extrai por cima (preserva .env se já existir)
-            run(
+        # Mescla o .env remoto: atualiza só as chaves do Docker e preserva
+        # PIPEDRIVE_*, ERP_* e qualquer outra chave que não está no arquivo local.
+        # Os valores não entram no comando SSH nem no log.
+        merged_env, env_stats = merge_env(remote_env, managed_docker_env(APP_PORT), erp_local())
+        write_remote_text(client, remote_env_path, merged_env)
+        run(client, f"chmod 600 {remote_env_path}")
+        print(
+            ".env mesclado: "
+            f"{env_stats.updated} atualizada(s), "
+            f"{env_stats.preserved} preservada(s), "
+            f"{env_stats.added} acrescentada(s), "
+            f"recreate={'sim' if env_stats.changed else 'nao'}"
+        )
+
+        # Garantir CRLF->LF no entrypoint
+        run(
+            client,
+            f"sed -i 's/\\r$//' {REMOTE_DIR}/docker/entrypoint.sh && chmod +x {REMOTE_DIR}/docker/entrypoint.sh",
+        )
+
+        print("Building and starting containers (this can take several minutes)...")
+        recreate = " --force-recreate" if env_stats.changed else ""
+        run(
+            client,
+            f"cd {REMOTE_DIR} && docker compose up -d --build{recreate}",
+        )
+
+        # Espera health
+        for i in range(40):
+            time.sleep(5)
+            status = run(
                 client,
-                f"cd {REMOTE_DIR} && tar -xzf snop-deploy.tgz && rm -f snop-deploy.tgz",
-            )
-
-            # Sempre garante .env Docker (nunca reaproveitar .env Windows local).
-            # Preserva ERP_* do .env remoto atual; se faltar, injeta do ambiente local do deploy.
-            erp_from_local = ""
-            local_env = ROOT / ".env"
-            if local_env.is_file():
-                for line in local_env.read_text(encoding="utf-8", errors="replace").splitlines():
-                    if line.startswith("ERP_"):
-                        erp_from_local += line + "\n"
-            erp_fallback = erp_from_local.replace("'", "'\"'\"'")
-            run(
-                client,
-                f"""
-set -e
-ERP_BLOCK=""
-if [ -f {REMOTE_DIR}/.env ]; then
-  ERP_BLOCK=$(grep -E '^ERP_' {REMOTE_DIR}/.env || true)
-fi
-if [ -z "$ERP_BLOCK" ]; then
-  ERP_BLOCK='{erp_fallback}'
-fi
-cat > {REMOTE_DIR}/.env <<'EOF'
-APP_PORT={APP_PORT}
-MYSQL_ROOT_PASSWORD=snop_root_change_me
-MYSQL_DATABASE=sop_system
-MYSQL_USER=snop
-MYSQL_PASSWORD=SnopApp!{APP_PORT}
-JWT_SECRET=snop-jwt-{APP_PORT}-change-me
-DEV_AUTH_BYPASS=true
-DEV_AUTH_OPEN_ID=local-dev-user
-DEV_AUTH_NAME=Admin S&OP
-DEV_AUTH_EMAIL=admin@printbag.local
-DEV_AUTH_ROLE=admin
-DEV_AUTH_NIVEL_ACESSO=3
-VITE_APP_ID=snop-printbag
-PREVISAO_PYTHON_TIMEOUT_MIN=70
-PREVISAO_PYTHON_HEARTBEAT_SEC=15
-HOST=0.0.0.0
-PORT=3012
-NODE_ENV=production
-EOF
-if [ -n "$ERP_BLOCK" ]; then
-  printf '%s\\n' "$ERP_BLOCK" >> {REMOTE_DIR}/.env
-fi
-grep -q '^PREVISAO_PYTHON_TIMEOUT_MIN=' {REMOTE_DIR}/.env || echo PREVISAO_PYTHON_TIMEOUT_MIN=70 >> {REMOTE_DIR}/.env
-sed -i 's/^PREVISAO_PYTHON_TIMEOUT_MIN=.*/PREVISAO_PYTHON_TIMEOUT_MIN=70/' {REMOTE_DIR}/.env
-chmod 600 {REMOTE_DIR}/.env
-""".strip(),
-            )
-
-            # Garantir CRLF->LF no entrypoint
-            run(
-                client,
-                f"sed -i 's/\\r$//' {REMOTE_DIR}/docker/entrypoint.sh && chmod +x {REMOTE_DIR}/docker/entrypoint.sh",
-            )
-
-            print("Building and starting containers (this can take several minutes)...")
-            run(
-                client,
-                f"cd {REMOTE_DIR} && docker compose down --remove-orphans || true",
+                "docker inspect --format='{{.State.Health.Status}}' snop-app 2>/dev/null || echo starting",
                 check=False,
-            )
-            run(
-                client,
-                f"cd {REMOTE_DIR} && docker compose up -d --build",
-            )
+            ).strip()
+            print(f"health[{i}]: {status}")
+            if status == "healthy":
+                break
+            if status == "unhealthy":
+                run(client, "docker compose -f {}/docker-compose.yml logs --tail=80 app".format(REMOTE_DIR), check=False)
+                break
 
-            # Espera health
-            for i in range(40):
-                time.sleep(5)
-                status = run(
-                    client,
-                    "docker inspect --format='{{.State.Health.Status}}' snop-app 2>/dev/null || echo starting",
-                    check=False,
-                ).strip()
-                print(f"health[{i}]: {status}")
-                if status == "healthy":
-                    break
-                if status == "unhealthy":
-                    run(client, "docker compose -f {}/docker-compose.yml logs --tail=80 app".format(REMOTE_DIR), check=False)
-                    break
-
-            run(client, "docker ps --filter name=snop --format 'table {{.Names}}\t{{.Status}}\t{{.Ports}}'")
-            print(f"\nOK -> http://{HOST}:{APP_PORT}/")
-            print(f"Pasta no servidor: {REMOTE_DIR}")
-            print("Nginx Proxy Manager -> Forward to {}:{}".format(HOST, APP_PORT))
-        finally:
-            client.close()
+        run(client, "docker ps --filter name=snop --format 'table {{.Names}}\t{{.Status}}\t{{.Ports}}'")
+        print(f"\nOK -> http://{HOST}:{APP_PORT}/")
+        print(f"Pasta no servidor: {REMOTE_DIR}")
+        print("Nginx Proxy Manager -> Forward to {}:{}".format(HOST, APP_PORT))
+    finally:
+        run(client, f"rm -f {remote_tgz}", check=False)
+        client.close()
 
 
 if __name__ == "__main__":

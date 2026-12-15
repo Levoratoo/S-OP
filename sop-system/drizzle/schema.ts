@@ -1,4 +1,4 @@
-import { int, mysqlEnum, mysqlTable, text, timestamp, varchar, decimal, boolean, date } from "drizzle-orm/mysql-core";
+import { int, mysqlEnum, mysqlTable, text, timestamp, varchar, decimal, boolean, date, uniqueIndex } from "drizzle-orm/mysql-core";
 
 // ==================== USUÁRIOS ====================
 export const users = mysqlTable("users", {
@@ -176,7 +176,11 @@ export const produtos = mysqlTable("produtos", {
   marcaId: int("marcaId"), // Referência para tabela marcas
   grupo: varchar("grupo", { length: 100 }),
   ramoAtuacao: varchar("ramoAtuacao", { length: 100 }),
-  valorVenda: decimal("valorVenda", { precision: 15, scale: 2 }),
+  valorVenda: decimal("valorVenda", { precision: 15, scale: 4 }),
+  /** Preço unitário canônico (4 casas) usado em dashboard, PV e snapshot. */
+  precoUnitario: decimal("precoUnitario", { precision: 15, scale: 4 }),
+  precoOrigem: varchar("precoOrigem", { length: 40 }),
+  precoAtualizadoEm: timestamp("precoAtualizadoEm"),
   valorCusto: decimal("valorCusto", { precision: 15, scale: 2 }),
   qtdePallet: int("qtdePallet"),
   loteEconomicoViavel: int("loteEconomicoViavel"),
@@ -192,12 +196,35 @@ export const produtos = mysqlTable("produtos", {
   unidade: varchar("unidade", { length: 20 }).default("UN"),
   /** Se false, SKU não entra na estatística (usa projeção comercial/cliente). */
   projetarEstatistica: boolean("projetarEstatistica").default(true).notNull(),
+  /** Ex.: CRM_AUTO — produto criado na importação CRM. */
+  cadastroOrigem: varchar("cadastroOrigem", { length: 40 }),
   createdAt: timestamp("createdAt").defaultNow().notNull(),
   updatedAt: timestamp("updatedAt").defaultNow().onUpdateNow().notNull(),
 });
 
 export type Produto = typeof produtos.$inferSelect;
 export type InsertProduto = typeof produtos.$inferInsert;
+
+/** Fatores % sazonais cadastrados por SKU (jan-dez, soma ~100%). */
+export const produtoSazonalidadeFatores = mysqlTable("produto_sazonalidade_fatores", {
+  produtoId: int("produtoId").primaryKey(),
+  fatorJan: decimal("fatorJan", { precision: 8, scale: 4 }).notNull(),
+  fatorFev: decimal("fatorFev", { precision: 8, scale: 4 }).notNull(),
+  fatorMar: decimal("fatorMar", { precision: 8, scale: 4 }).notNull(),
+  fatorAbr: decimal("fatorAbr", { precision: 8, scale: 4 }).notNull(),
+  fatorMai: decimal("fatorMai", { precision: 8, scale: 4 }).notNull(),
+  fatorJun: decimal("fatorJun", { precision: 8, scale: 4 }).notNull(),
+  fatorJul: decimal("fatorJul", { precision: 8, scale: 4 }).notNull(),
+  fatorAgo: decimal("fatorAgo", { precision: 8, scale: 4 }).notNull(),
+  fatorSet: decimal("fatorSet", { precision: 8, scale: 4 }).notNull(),
+  fatorOut: decimal("fatorOut", { precision: 8, scale: 4 }).notNull(),
+  fatorNov: decimal("fatorNov", { precision: 8, scale: 4 }).notNull(),
+  fatorDez: decimal("fatorDez", { precision: 8, scale: 4 }).notNull(),
+  updatedAt: timestamp("updatedAt").defaultNow().onUpdateNow().notNull(),
+});
+
+export type ProdutoSazonalidadeFatores = typeof produtoSazonalidadeFatores.$inferSelect;
+export type InsertProdutoSazonalidadeFatores = typeof produtoSazonalidadeFatores.$inferInsert;
 
 // ==================== CLIENTES ====================
 export const clientes = mysqlTable("clientes", {
@@ -382,7 +409,9 @@ export const faturamento = mysqlTable("faturamento", {
   codMaterial: varchar("codMaterial", { length: 50 }),
   descricaoItem: varchar("descricaoItem", { length: 300 }),
   // Classificação
-  tipoNegocio: varchar("tipoNegocio", { length: 50 }), // JIT, PRG, VAR
+  tipoNegocio: varchar("tipoNegocio", { length: 50 }), // JIT, ATD, PRG, VAR (usr_acabado)
+  /** usr_grupo do ERP — família/tipo de produto (Sacola, Envelope…). */
+  grupoProduto: varchar("grupoProduto", { length: 100 }),
   tipoEstoque: mysqlEnum("tipoEstoque", ["MTS", "MTO"]),
   linhaProduto: varchar("linhaProduto", { length: 100 }), // Automática, Classic, Elegance
   // Valores
@@ -439,6 +468,40 @@ export const carteiraPedidos = mysqlTable("carteira_pedidos", {
 
 export type CarteiraPedido = typeof carteiraPedidos.$inferSelect;
 export type InsertCarteiraPedido = typeof carteiraPedidos.$inferInsert;
+
+/** Entregas mensais do PV aberto (ERP), por pedido × SKU × preço. */
+export const carteiraPvEntregas = mysqlTable("carteira_pv_entregas", {
+  id: int("id").autoincrement().primaryKey(),
+  codigo: varchar("codigo", { length: 50 }).notNull(),
+  sku: varchar("sku", { length: 50 }).notNull(),
+  precoUnitario: decimal("precoUnitario", { precision: 15, scale: 4 }).notNull(),
+  anoEnt: int("anoEnt").notNull(),
+  mesEnt: int("mesEnt").notNull(),
+  quantidade: decimal("quantidade", { precision: 15, scale: 4 }).notNull(),
+  receitaBruta: decimal("receitaBruta", { precision: 15, scale: 2 }).notNull(),
+  erpDescricao: varchar("erpDescricao", { length: 300 }),
+  erpMarca: varchar("erpMarca", { length: 100 }),
+  erpTipo: varchar("erpTipo", { length: 50 }),
+  createdAt: timestamp("createdAt").defaultNow().notNull(),
+});
+
+export type CarteiraPvEntrega = typeof carteiraPvEntregas.$inferSelect;
+export type InsertCarteiraPvEntrega = typeof carteiraPvEntregas.$inferInsert;
+
+/** Catálogo agregado de SKUs no faturamento (materializado no pós-sync). */
+export const fatSkuCatalog = mysqlTable("fat_sku_catalog", {
+  codMaterial: varchar("codMaterial", { length: 50 }).primaryKey(),
+  descricaoItem: varchar("descricaoItem", { length: 300 }),
+  marca: varchar("marca", { length: 100 }),
+  linhaProduto: varchar("linhaProduto", { length: 100 }),
+  tipoNegocio: varchar("tipoNegocio", { length: 50 }),
+  tipoEstoque: mysqlEnum("tipoEstoque", ["MTS", "MTO"]),
+  grupoProduto: varchar("grupoProduto", { length: 100 }),
+  notas: int("notas").default(0).notNull(),
+  updatedAt: timestamp("updatedAt").defaultNow().onUpdateNow().notNull(),
+});
+
+export type FatSkuCatalog = typeof fatSkuCatalog.$inferSelect;
 
 // ==================== FORECAST ====================
 export const forecasts = mysqlTable("forecasts", {
@@ -561,6 +624,18 @@ export const gestorMarca = mysqlTable("gestor_marca", {
 export type GestorMarca = typeof gestorMarca.$inferSelect;
 export type InsertGestorMarca = typeof gestorMarca.$inferInsert;
 
+/** Gestor sugerido por import CSV para marcas ainda não cadastradas (aplicado ao aceitar marca). */
+export const gestorMarcaImportMap = mysqlTable("gestor_marca_import_map", {
+  id: int("id").autoincrement().primaryKey(),
+  marcaKey: varchar("marcaKey", { length: 200 }).notNull().unique(),
+  marcaNome: varchar("marcaNome", { length: 100 }).notNull(),
+  gestorNome: varchar("gestorNome", { length: 200 }).notNull(),
+  updatedAt: timestamp("updatedAt").defaultNow().onUpdateNow().notNull(),
+});
+
+export type GestorMarcaImportMap = typeof gestorMarcaImportMap.$inferSelect;
+export type InsertGestorMarcaImportMap = typeof gestorMarcaImportMap.$inferInsert;
+
 // ==================== DE-PARA DE CÓDIGOS DE ITEM ====================
 export const deParaCodigos = mysqlTable("de_para_codigos", {
   id: int("id").autoincrement().primaryKey(),
@@ -682,6 +757,74 @@ export type PrevisaoPythonScenarioSnapshot = typeof previsaoPythonScenarioSnapsh
 export type InsertPrevisaoPythonScenarioSnapshot =
   typeof previsaoPythonScenarioSnapshots.$inferInsert;
 
+// ==================== PREVISÃO MTS v6 ====================
+export const previsaoV6Parametros = mysqlTable("previsao_v6_parametros", {
+  id: int("id").autoincrement().primaryKey(),
+  chave: varchar("chave", { length: 80 }).notNull(),
+  valorJson: text("valorJson").notNull(),
+  versao: varchar("versao", { length: 20 }).default("v6").notNull(),
+  updatedBy: varchar("updatedBy", { length: 320 }),
+  createdAt: timestamp("createdAt").defaultNow().notNull(),
+  updatedAt: timestamp("updatedAt").defaultNow().onUpdateNow().notNull(),
+});
+
+export const previsaoOficialHist = mysqlTable("previsao_oficial_hist", {
+  id: int("id").autoincrement().primaryKey(),
+  sku: varchar("sku", { length: 80 }).notNull(),
+  marca: varchar("marca", { length: 100 }),
+  mesAlvo: varchar("mesAlvo", { length: 20 }).notNull(),
+  qtdPrevista: decimal("qtdPrevista", { precision: 18, scale: 4 }).notNull(),
+  lag: int("lag").default(1).notNull(),
+  fonte: varchar("fonte", { length: 80 }),
+  importedAt: timestamp("importedAt").defaultNow().notNull(),
+});
+
+export const previsaoV6Mensal = mysqlTable("previsao_v6_mensal", {
+  id: int("id").autoincrement().primaryKey(),
+  jobId: int("jobId").notNull(),
+  sku: varchar("sku", { length: 80 }).notNull(),
+  marca: varchar("marca", { length: 100 }),
+  mes: varchar("mes", { length: 20 }).notNull(),
+  qtdPrevista: decimal("qtdPrevista", { precision: 18, scale: 4 }).notNull(),
+  p10: decimal("p10", { precision: 18, scale: 4 }),
+  p90: decimal("p90", { precision: 18, scale: 4 }),
+  modelo: varchar("modelo", { length: 60 }),
+});
+
+export const previsaoV6ResumoSku = mysqlTable("previsao_v6_resumo_sku", {
+  id: int("id").autoincrement().primaryKey(),
+  jobId: int("jobId").notNull(),
+  sku: varchar("sku", { length: 80 }).notNull(),
+  marca: varchar("marca", { length: 100 }),
+  classeAbc: varchar("classeAbc", { length: 2 }),
+  padraoSb: varchar("padraoSb", { length: 20 }),
+  cicloVida: varchar("cicloVida", { length: 20 }),
+  hist12m: decimal("hist12m", { precision: 18, scale: 4 }),
+  prev12m: decimal("prev12m", { precision: 18, scale: 4 }),
+  varPct: decimal("varPct", { precision: 12, scale: 4 }),
+  modelo: varchar("modelo", { length: 60 }),
+  wmapeBacktest: decimal("wmapeBacktest", { precision: 12, scale: 6 }),
+  wmapeOficial12m: decimal("wmapeOficial12m", { precision: 12, scale: 6 }),
+  vies: decimal("vies", { precision: 12, scale: 6 }),
+  fva: decimal("fva", { precision: 12, scale: 6 }),
+  confianca: varchar("confianca", { length: 10 }),
+  flags: varchar("flags", { length: 500 }),
+  motivo: varchar("motivo", { length: 255 }),
+  valorOriginalJson: text("valorOriginalJson"),
+  qtdContratual: decimal("qtdContratual", { precision: 18, scale: 4 }),
+});
+
+export const previsaoV6Diagnostico = mysqlTable("previsao_v6_diagnostico", {
+  id: int("id").autoincrement().primaryKey(),
+  jobId: int("jobId").notNull(),
+  sku: varchar("sku", { length: 80 }).notNull(),
+  modelo: varchar("modelo", { length: 60 }).notNull(),
+  wmape: decimal("wmape", { precision: 12, scale: 6 }),
+  vies: decimal("vies", { precision: 12, scale: 6 }),
+  descartado: boolean("descartado").default(false).notNull(),
+  motivo: varchar("motivo", { length: 255 }),
+});
+
 // ==================== SAZONALIDADE POR MARCA (Passo 3) ====================
 export const sazonalidadeMarca = mysqlTable("sazonalidade_marca", {
   id: int("id").autoincrement().primaryKey(),
@@ -706,7 +849,7 @@ export const ciclosComerciais = mysqlTable("ciclos_comerciais", {
   mesInicio: int("mesInicio").notNull(), // 1-12
   horizonteMeses: int("horizonteMeses").default(12).notNull(),
   jobId: int("jobId"), // job Python origem (Visao_Executiva)
-  status: mysqlEnum("status", ["ABERTO", "EM_COLABORACAO", "CONSOLIDADO", "FECHADO"])
+  status: mysqlEnum("status", ["ABERTO", "EM_COLABORACAO", "CONSENSO", "APROVADO", "CONGELADO"])
     .default("ABERTO")
     .notNull(),
   observacoes: text("observacoes"),
@@ -717,6 +860,34 @@ export const ciclosComerciais = mysqlTable("ciclos_comerciais", {
 
 export type CicloComercial = typeof ciclosComerciais.$inferSelect;
 export type InsertCicloComercial = typeof ciclosComerciais.$inferInsert;
+
+export const cicloStatusHistorico = mysqlTable("ciclo_status_historico", {
+  id: int("id").autoincrement().primaryKey(),
+  cicloId: int("cicloId").notNull(),
+  statusDe: varchar("statusDe", { length: 40 }),
+  statusPara: varchar("statusPara", { length: 40 }).notNull(),
+  usuario: varchar("usuario", { length: 320 }),
+  comentario: text("comentario"),
+  createdAt: timestamp("createdAt").defaultNow().notNull(),
+});
+
+export const cicloSnapshot = mysqlTable("ciclo_snapshot", {
+  id: int("id").autoincrement().primaryKey(),
+  cicloId: int("cicloId").notNull(),
+  versao: int("versao").notNull(),
+  hash: varchar("hash", { length: 64 }).notNull(),
+  retroativo: boolean("retroativo").default(false).notNull(),
+  createdBy: varchar("createdBy", { length: 320 }),
+  comentario: text("comentario"),
+  createdAt: timestamp("createdAt").defaultNow().notNull(),
+});
+
+export const cicloSnapshotLinhas = mysqlTable("ciclo_snapshot_linhas", {
+  id: int("id").autoincrement().primaryKey(),
+  snapshotId: int("snapshotId").notNull(),
+  tipo: varchar("tipo", { length: 40 }).notNull(),
+  payloadJson: text("payloadJson").notNull(),
+});
 
 /** Linhas do ciclo: desagregação estatística + edição comercial (MTS/JITO/PV/CRM). */
 export const cicloComercialItens = mysqlTable("ciclo_comercial_itens", {
@@ -734,6 +905,8 @@ export const cicloComercialItens = mysqlTable("ciclo_comercial_itens", {
   rateio6m: decimal("rateio6m", { precision: 10, scale: 6 }),
   rateioConsiderar: decimal("rateioConsiderar", { precision: 10, scale: 6 }),
   qtdeTotalEstatistica: decimal("qtdeTotalEstatistica", { precision: 15, scale: 2 }),
+  /** Estatística mensal redistribuída com fatores % cadastrados do SKU. */
+  estatUsouFatorSku: boolean("estatUsouFatorSku").default(false).notNull(),
   /** Previsão estatística mensal (snapshot na desagregação). */
   e1: decimal("e1", { precision: 15, scale: 2 }),
   e2: decimal("e2", { precision: 15, scale: 2 }),
@@ -761,14 +934,20 @@ export const cicloComercialItens = mysqlTable("ciclo_comercial_itens", {
   m11: decimal("m11", { precision: 15, scale: 2 }),
   m12: decimal("m12", { precision: 15, scale: 2 }),
   qtdeColaborada: decimal("qtdeColaborada", { precision: 15, scale: 2 }),
-  valorVendaSnapshot: decimal("valorVendaSnapshot", { precision: 15, scale: 2 }),
+  valorVendaSnapshot: decimal("valorVendaSnapshot", { precision: 15, scale: 4 }),
   familiaSnapshot: varchar("familiaSnapshot", { length: 120 }),
   gestorSnapshot: varchar("gestorSnapshot", { length: 160 }),
   crmCard: varchar("crmCard", { length: 120 }),
   crmTipo: varchar("crmTipo", { length: 40 }),
   crmTemperatura: varchar("crmTemperatura", { length: 20 }),
+  /** Modalidade do Excel CRM (Repetição, Recompra…). */
+  crmModalidade: varchar("crmModalidade", { length: 200 }),
+  /** Tipo do Excel CRM (PRG, JIT (MTO)…). */
+  crmTipoNegocio: varchar("crmTipoNegocio", { length: 40 }),
   crmCliente: varchar("crmCliente", { length: 160 }),
   crmOrcamento: decimal("crmOrcamento", { precision: 15, scale: 2 }),
+  /** Cálculos xxxxx/x dos produtos que formaram a linha, na ordem do negócio. */
+  crmCalculo: varchar("crmCalculo", { length: 500 }),
   origem: mysqlEnum("origem", ["ESTATISTICA", "MANUAL", "CRM", "PV"]).default("ESTATISTICA").notNull(),
   createdAt: timestamp("createdAt").defaultNow().notNull(),
   updatedAt: timestamp("updatedAt").defaultNow().onUpdateNow().notNull(),
@@ -776,3 +955,96 @@ export const cicloComercialItens = mysqlTable("ciclo_comercial_itens", {
 
 export type CicloComercialItem = typeof cicloComercialItens.$inferSelect;
 export type InsertCicloComercialItem = typeof cicloComercialItens.$inferInsert;
+
+/** Auditoria e snapshot da carga CRM anterior a cada sincronização do Pipedrive. */
+export const cicloCrmPipedriveSync = mysqlTable("ciclo_crm_pipedrive_sync", {
+  id: int("id").autoincrement().primaryKey(),
+  cicloId: int("cicloId").notNull(),
+  usuario: varchar("usuario", { length: 320 }),
+  previewHash: varchar("previewHash", { length: 64 }).notNull(),
+  negocios: int("negocios").default(0).notNull(),
+  linhas: int("linhas").default(0).notNull(),
+  quantidade: decimal("quantidade", { precision: 18, scale: 2 }).default("0").notNull(),
+  valor: decimal("valor", { precision: 18, scale: 4 }).default("0").notNull(),
+  alertasQtd: int("alertasQtd").default(0).notNull(),
+  totaisJson: text("totaisJson").notNull(),
+  snapshotJson: text("snapshotJson").notNull(),
+  desfeitoEm: timestamp("desfeitoEm"),
+  createdAt: timestamp("createdAt").defaultNow().notNull(),
+});
+
+export type CicloCrmPipedriveSync = typeof cicloCrmPipedriveSync.$inferSelect;
+export type InsertCicloCrmPipedriveSync = typeof cicloCrmPipedriveSync.$inferInsert;
+
+export const papeis = mysqlTable("papeis", {
+  id: int("id").autoincrement().primaryKey(),
+  codigo: varchar("codigo", { length: 40 }).notNull().unique(),
+  descricao: varchar("descricao", { length: 300 }).notNull(),
+  gramatura: varchar("gramatura", { length: 40 }),
+  formato: varchar("formato", { length: 80 }),
+  tipo: varchar("tipo", { length: 80 }),
+  unidade: varchar("unidade", { length: 20 }).default("KG").notNull(),
+  ativo: boolean("ativo").default(true).notNull(),
+  createdAt: timestamp("createdAt").defaultNow().notNull(),
+  updatedAt: timestamp("updatedAt").defaultNow().onUpdateNow().notNull(),
+});
+
+export const papelEstoque = mysqlTable("papel_estoque", {
+  id: int("id").autoincrement().primaryKey(),
+  papelId: int("papelId").notNull().unique(),
+  quantidade: decimal("quantidade", { precision: 18, scale: 4 }).notNull(),
+  unidade: varchar("unidade", { length: 20 }).notNull(),
+  dataBase: date("dataBase").notNull(),
+  origem: varchar("origem", { length: 40 }).default("MANUAL").notNull(),
+  updatedAt: timestamp("updatedAt").defaultNow().onUpdateNow().notNull(),
+});
+
+export const cicloCrmNegocio = mysqlTable("ciclo_crm_negocio", {
+  id: int("id").autoincrement().primaryKey(),
+  cicloId: int("cicloId").notNull(),
+  dealId: int("dealId").notNull(),
+  titulo: varchar("titulo", { length: 300 }).notNull(),
+  proprietario: varchar("proprietario", { length: 200 }),
+  proprietarioEmail: varchar("proprietarioEmail", { length: 200 }),
+  marca: varchar("marca", { length: 120 }),
+  temperatura: varchar("temperatura", { length: 40 }),
+  sku: varchar("sku", { length: 80 }).notNull(),
+  descricao: varchar("descricao", { length: 300 }),
+  tipo: varchar("tipo", { length: 40 }).notNull(),
+  anoEntrega: int("anoEntrega").notNull(),
+  mesEntrega: int("mesEntrega").notNull(),
+  quantidade: decimal("quantidade", { precision: 18, scale: 4 }).notNull(),
+  preco: decimal("preco", { precision: 15, scale: 4 }).notNull(),
+  /** Cálculo xxxxx/x deste produto no negócio. */
+  calculo: varchar("calculo", { length: 120 }),
+});
+
+export const compraPapelDecisao = mysqlTable("compra_papel_decisao", {
+  id: int("id").autoincrement().primaryKey(),
+  cicloId: int("cicloId").notNull(),
+  linhaId: varchar("linhaId", { length: 160 }).notNull(),
+  papelId: int("papelId"),
+  risco: varchar("risco", { length: 20 }),
+  comprar: varchar("comprar", { length: 20 }).default("PENDENTE").notNull(),
+  quantidade: decimal("quantidade", { precision: 18, scale: 4 }),
+  observacao: varchar("observacao", { length: 500 }),
+  decididoPor: varchar("decididoPor", { length: 320 }),
+  decididoEm: timestamp("decididoEm"),
+}, table => [uniqueIndex("uk_compra_papel_linha").on(table.cicloId, table.linhaId)]);
+
+export const compraPapelSnapshot = mysqlTable("compra_papel_snapshot", {
+  id: int("id").autoincrement().primaryKey(),
+  cicloId: int("cicloId").notNull(),
+  versao: int("versao").notNull(),
+  linhas: int("linhas").default(0).notNull(),
+  comentario: varchar("comentario", { length: 500 }),
+  createdBy: varchar("createdBy", { length: 320 }),
+  createdAt: timestamp("createdAt").defaultNow().notNull(),
+}, table => [uniqueIndex("uk_compra_papel_snap").on(table.cicloId, table.versao)]);
+
+export const compraPapelSnapshotLinhas = mysqlTable("compra_papel_snapshot_linhas", {
+  id: int("id").autoincrement().primaryKey(),
+  snapshotId: int("snapshotId").notNull(),
+  linhaId: varchar("linhaId", { length: 160 }).notNull(),
+  payloadJson: text("payloadJson").notNull(),
+});
